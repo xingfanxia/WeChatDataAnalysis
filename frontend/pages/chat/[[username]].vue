@@ -1081,7 +1081,23 @@ onMounted(async () => {
     selectedUsername: selectedContact.value?.username || '',
     requestedUsername: routeUsername.value
   })
+  await jumpToRouteMessage()
+})
 
+// `/chat/<username>?msg=<message id>` (AI assistant citations) opens the chat
+// positioned at that message, via /api/chat/messages/around.
+const jumpToRouteMessage = async () => {
+  const anchorId = String(route.query.msg || '').trim()
+  const username = routeUsername.value
+  if (!process.client || !anchorId || !username) return
+  await waitForNextPaint()
+  for (let i = 0; i < 100 && isLoadingMessages.value; i++) await new Promise((resolve) => setTimeout(resolve, 100))
+  if (routeUsername.value !== username || String(route.query.msg || '').trim() !== anchorId) return
+  await searchState.locateByAnchorId({ targetUsername: username, anchorId, kind: 'search', label: '' })
+}
+
+watch(() => route.query.msg, (next, prev) => {
+  if (next && next !== prev && contacts.value.length) void jumpToRouteMessage()
 })
 
 onUnmounted(() => {
