@@ -32,7 +32,9 @@ if [[ "$APP_ONLY" != "--app-only" ]]; then
   node "$DESKTOP/scripts/copy-ui.cjs"
 
   echo "== backend (PyInstaller, venv: $UV_PROJECT_ENVIRONMENT)"
-  (cd "$REPO_ROOT" && uv sync --frozen --no-editable --extra build --extra voice-transcription)
+  # --reinstall-package: a non-editable install is a copy of src/, and uv keeps the old copy while
+  # the version is unchanged. Without it the app is built from stale code.
+  (cd "$REPO_ROOT" && uv sync --frozen --no-editable --reinstall-package wechat-decrypt-tool --extra build --extra voice-transcription)
   (cd "$REPO_ROOT" && UV_NO_SYNC=1 node "$DESKTOP/scripts/build-backend.cjs")
 fi
 
