@@ -46,6 +46,9 @@ not rewrites.
 
 - Backend: `uv sync --no-editable`, then `WECHAT_TOOL_PORT=<port> uv run --no-sync main.py`.
   Port `10392` belongs to the installed wuuud app; use another one.
+  A backend started on the repo's `output/` becomes the syncing backend for it (it mirrors
+  WeChat's live databases, archives deletions and maintains the search index). For a
+  read-only dev or test backend set `WECHAT_TOOL_STANDALONE_SYNC=0`.
 - Frontend: `cd frontend && npm ci && NUXT_PUBLIC_API_BASE=http://127.0.0.1:<port>/api npm run dev`.
   A dev frontend on another port is cross-origin: start the backend with
   `WECHAT_TOOL_UI_ORIGINS=http://localhost:<fe-port>,http://127.0.0.1:<fe-port>` or its requests get 403.
