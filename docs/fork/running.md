@@ -15,7 +15,7 @@
 
 数据目录里的结构：`output/`（解密库、密钥、日志、AI 助手和访问令牌等，后端写）、`logs/service.log`（后台服务的标准输出）、`desktop-main.log` / `backend-stdio.log`（桌面应用日志）和 Electron 自己的缓存文件。
 
-两种方式都运行在独立模式：不加载上游闭源核心，不发遥测，不请求许可证，不自动更新。付费 WxCDN 只在设置里开启 CDN 下载或在套餐窗口连接账号后才会用；远程图片密钥解析默认关闭，需要时设 `WECHAT_TOOL_ALLOW_REMOTE_IMAGE_KEY=1`。
+两种方式都运行在独立模式：不加载上游闭源核心，不发遥测，不请求许可证，不自动更新。付费 WxCDN 只在设置里打开「自动获取原图」后才会用（fork 界面没有上游的套餐窗口）；远程图片密钥解析默认关闭，需要时设 `WECHAT_TOOL_ALLOW_REMOTE_IMAGE_KEY=1`。
 
 ## 准备（一次）
 
@@ -145,6 +145,7 @@ fork 改过的上游文件，合并时最容易冲突（都是小范围的闸门
 | `key_service.py`、`cdn_image_service.py`、`routers/chat_media.py` | 远程图片密钥、WxCDN 闸门 |
 | `tests/test_chat_media_image_cache_upgrade.py`、`tests/test_image_key_workflow_weflow.py`、`tests/test_key_service_image_key_account_match.py` | 上游测试里走 WxCDN / 远程密钥的用例加了 fork 的开启条件，另加一个「未开启不连 WxCDN」的用例 |
 | `frontend/components/SettingsDialog.vue`、`frontend/pages/ai.vue` 等 | AI 助手、访问控制界面 |
+| `frontend/app.vue`、`SidebarRail.vue`、`SettingsDialog.vue`、`pages/sns.vue`、`pages/detection-result.vue`、`components/chat/ConversationPane.vue`、`ChatOverlays.vue`、`composables/chat/useChatEditing.js` | 去掉使用须知、升级/套餐/高级版入口、更新弹窗和自动弹出的提示框；修改/补录消息入口由 `frontend/lib/chat/local-editing.js` 的开关隐藏。fork 删掉的上游文件（`PlanWindow.vue`、`AdvancedFeaturesDialog.vue`、`DesktopUpdateDialog.vue`、`lib/pro-demos/`、`lib/wxcdn-card/` 等）合并时若上游有改动，继续删掉即可 |
 | `pyproject.toml`、`uv.lock` | fork 新增依赖；冲突时以合并后的 `pyproject.toml` 为准重新 `uv lock` |
 
 上游的 `desktop/package.json` fork 没改，fork 构建配置在 `desktop/electron-builder.fork.cjs` 里从它派生，所以上游打包配置的变化会自动带进来。

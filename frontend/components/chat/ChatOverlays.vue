@@ -990,7 +990,7 @@
         打开文件夹
       </button>
 
-      <template v-if="isLikelyTextMessage(contextMenu.message)">
+      <template v-if="localMessageEditingEnabled && isLikelyTextMessage(contextMenu.message)">
         <div class="border-t border-gray-200"></div>
         <button
           class="chat-context-menu__item block w-full text-left px-3 py-2"

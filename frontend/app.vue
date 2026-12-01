@@ -4,7 +4,7 @@
     <div class="flex-1 flex flex-col min-h-0 min-w-0">
       <!-- Desktop titlebar lives above the page content (right column) -->
       <DesktopTitleBar v-if="showDesktopTitleBar" />
-      <DataSourceFallbackBanner v-if="route.path !== '/agreement'" :status="selectedDataSourceStatus" />
+      <DataSourceFallbackBanner :status="selectedDataSourceStatus" />
       <div :class="contentClass">
         <NuxtPage />
       </div>
@@ -16,158 +16,28 @@
       @close="closeSettingsDialog"
     />
 
-    <AdvancedFeaturesDialog
-      :open="advancedFeaturesDialogOpen"
-      @close="closeAdvancedFeaturesDialog"
-      @open-plans="openPlanWindow('manual')"
-    />
-
-    <ClientOnly v-if="route.path !== '/agreement'">
-      <PlanWindow />
-    </ClientOnly>
-
-    <GuideDialog
-      :open="noAccountGuideOpen"
-      eyebrow="数据准备提示"
-      title="还没有可查看的微信数据"
-      description="当前没有已解密或已导入的账号。您仍然可以留在此页面，但聊天、联系人、朋友圈和其他记录暂时无法加载。"
-      :details="[
-        '首次使用可以先检测本机微信数据并完成数据库解密',
-        '已有解密备份时，也可以从首页进入“导入备份”',
-        '完成后再返回当前页面即可查看对应账号的数据'
-      ]"
-      note="这个提示不会强制跳转，选择“暂时留在此页”可以继续浏览当前界面。"
-      primary-label="去检测解密"
-      secondary-label="暂时留在此页"
-      tone="info"
-      @primary="goToAccountSetup"
-      @secondary="dismissNoAccountGuide"
-      @close="dismissNoAccountGuide"
-    />
-
-    <ClientOnly v-if="isDesktopUpdater && route.path !== '/agreement'">
-      <DesktopUpdateDialog
-        :open="desktopUpdate.open.value"
-        :info="desktopUpdate.info.value"
-        :is-downloading="desktopUpdate.isDownloading.value"
-        :ready-to-install="desktopUpdate.readyToInstall.value"
-        :progress="desktopUpdate.progress.value"
-        :error="desktopUpdate.error.value"
-        :has-ignore="true"
-        @close="desktopUpdate.dismiss"
-        @update="desktopUpdate.startUpdate"
-        @install="desktopUpdate.installUpdate"
-        @ignore="desktopUpdate.ignore"
-      />
-    </ClientOnly>
-
-    <div
-      v-if="!firstUseRouteResolved"
-      class="first-use-route-guard"
-      role="status"
-      aria-live="polite"
-      aria-label="正在准备首次使用说明"
-    >
-      <img src="/logo.png" alt="" aria-hidden="true" />
-      <div class="first-use-route-guard-copy">
-        <span>正在准备使用须知…</span>
-        <a :href="firstUseAgreementHref" @click="openFirstUseAgreement">直接打开使用须知</a>
-      </div>
-    </div>
   </div>
 </template>
 
 <script setup>
-import { nextTick } from 'vue'
-import { isFirstUseAgreementAccepted } from '~/lib/first-use-agreement'
 import { useThemeStore } from '~/stores/theme'
 import { useChatAccountsStore } from '~/stores/chatAccounts'
 import { usePrivacyStore } from '~/stores/privacy'
 
+// Fork: no first-use agreement gate, no auto-opening "no account" guide, no
+// upsell/plan dialogs and no updater dialog (the fork's desktop build ships
+// without an updater). See docs/fork/README.md.
+
 const route = useRoute()
-const desktopUpdate = useDesktopUpdate()
 const {
   open: settingsDialogOpen,
   focusTarget: settingsDialogFocusTarget,
   closeDialog: closeSettingsDialog,
 } = useSettingsDialog()
-const {
-  open: advancedFeaturesDialogOpen,
-  closeDialog: closeAdvancedFeaturesDialog,
-} = useAdvancedFeaturesDialog()
-const { openPlanWindow } = usePlanWindow()
 const themeStore = useThemeStore()
 const privacyStore = usePrivacyStore()
 const chatAccounts = useChatAccountsStore()
-const { selectedAccount, selectedDataSourceStatus } = storeToRefs(chatAccounts)
-const noAccountGuideOpen = ref(false)
-const isAgreementRoute = (path = route.path) => {
-  const normalized = String(path || '').replace(/\/+$/, '') || '/'
-  return normalized === '/agreement'
-}
-const firstUseRouteResolved = ref(isAgreementRoute())
-const firstUseAgreementHref = computed(() => (
-  `/agreement?redirect=${encodeURIComponent(String(route.fullPath || '/'))}`
-))
-let firstUseGuardReady = false
-let firstUseNavigationPending = false
-
-const openFirstUseAgreement = (event) => {
-  if (!process.client || typeof window === 'undefined') return
-  event?.preventDefault?.()
-  window.location.replace(firstUseAgreementHref.value)
-}
-
-const accountDataRoutePrefixes = [
-  '/chat',
-  '/sns',
-  '/favorites',
-  '/contacts',
-  '/biz',
-  '/mini-programs',
-  '/finder',
-  '/payments',
-  '/revokes',
-  '/wrapped'
-]
-
-const isAccountDataRoute = (path) => accountDataRoutePrefixes.some(
-  (prefix) => path === prefix || path.startsWith(`${prefix}/`)
-)
-
-let accountGuideCheckToken = 0
-const checkNoAccountGuide = async () => {
-  if (!process.client) return
-
-  const path = String(route.path || '')
-  const token = ++accountGuideCheckToken
-  if (!isFirstUseAgreementAccepted()) {
-    noAccountGuideOpen.value = false
-    return
-  }
-  if (!isAccountDataRoute(path)) {
-    noAccountGuideOpen.value = false
-    return
-  }
-
-  await chatAccounts.ensureLoaded()
-  if (token !== accountGuideCheckToken || String(route.path || '') !== path) return
-  noAccountGuideOpen.value = !String(selectedAccount.value || '').trim()
-}
-
-const dismissNoAccountGuide = () => {
-  noAccountGuideOpen.value = false
-}
-
-const goToAccountSetup = async () => {
-  noAccountGuideOpen.value = false
-  await navigateTo('/detection-result')
-}
-
-watch(() => route.path, () => { void checkNoAccountGuide() }, { immediate: true })
-watch(selectedAccount, (account) => {
-  if (String(account || '').trim()) noAccountGuideOpen.value = false
-})
+const { selectedDataSourceStatus } = storeToRefs(chatAccounts)
 
 if (process.client) {
   themeStore.init()
@@ -178,96 +48,25 @@ if (process.client) {
 // server HTML (no patch) and the layout/CSS fixes won't apply reliably.
 // So we detect desktop onMounted and update reactively.
 const isDesktop = ref(false)
-const isDesktopUpdater = ref(false)
-let desktopUpdaterInitialized = false
-let postAgreementRuntimeInitialized = false
-
-const initializeDesktopUpdater = async () => {
-  if (
-    desktopUpdaterInitialized
-    || !isDesktopUpdater.value
-    || route.path === '/agreement'
-    || !isFirstUseAgreementAccepted()
-  ) return
-  desktopUpdaterInitialized = true
-  await desktopUpdate.initListeners()
-}
-
-const initializePostAgreementRuntime = () => {
-  if (
-    postAgreementRuntimeInitialized
-    || route.path === '/agreement'
-    || !isFirstUseAgreementAccepted()
-  ) return
-  postAgreementRuntimeInitialized = true
-  void chatAccounts.ensureLoaded()
-  privacyStore.init()
-  themeStore.init()
-}
 
 const updateDprVar = () => {
   const dpr = window.devicePixelRatio || 1
   document.documentElement.style.setProperty('--dpr', String(dpr))
 }
 
-const enforceFirstUseRoute = async () => {
-  if (!process.client || !firstUseGuardReady) return
-  if (isAgreementRoute() || isFirstUseAgreementAccepted()) {
-    firstUseRouteResolved.value = true
-    return
-  }
-
-  firstUseRouteResolved.value = false
-  if (firstUseNavigationPending) return
-  firstUseNavigationPending = true
-  const hardNavigationTimer = window.setTimeout(() => {
-    if (!isAgreementRoute() && !isFirstUseAgreementAccepted()) {
-      window.location.replace(firstUseAgreementHref.value)
-    }
-  }, 1500)
-  try {
-    await navigateTo({
-      path: '/agreement',
-      query: { redirect: route.fullPath || '/' }
-    }, { replace: true })
-  } catch {
-    window.location.replace(firstUseAgreementHref.value)
-  } finally {
-    window.clearTimeout(hardNavigationTimer)
-    firstUseNavigationPending = false
-    firstUseRouteResolved.value = isAgreementRoute() || isFirstUseAgreementAccepted()
-  }
-}
-
-onMounted(async () => {
+onMounted(() => {
   const isElectron = /electron/i.test(String(navigator.userAgent || ''))
-  const api = window?.wechatDesktop
-  isDesktop.value = isElectron && !!api
-  const brandOk = !api?.__brand || api.__brand === 'WeChatDataAnalysisDesktop'
-  isDesktopUpdater.value =
-    isDesktop.value &&
-    brandOk &&
-    typeof api?.checkForUpdates === 'function' &&
-    typeof api?.downloadAndInstall === 'function'
+  isDesktop.value = isElectron && !!window?.wechatDesktop
   updateDprVar()
   window.addEventListener('resize', updateDprVar)
 
-  void initializeDesktopUpdater()
-  initializePostAgreementRuntime()
-
-  await nextTick()
-  firstUseGuardReady = true
-  await enforceFirstUseRoute()
+  void chatAccounts.ensureLoaded()
+  privacyStore.init()
+  themeStore.init()
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', updateDprVar)
-})
-
-watch(() => route.path, () => {
-  void enforceFirstUseRoute()
-  void initializeDesktopUpdater()
-  initializePostAgreementRuntime()
 })
 
 const setupShellBackgroundRoutes = new Set([
@@ -275,8 +74,7 @@ const setupShellBackgroundRoutes = new Set([
   '/import',
   '/decrypt',
   '/detection-result',
-  '/decrypt-result',
-  '/agreement'
+  '/decrypt-result'
 ])
 
 const useSetupShellBackground = computed(() => {
@@ -314,7 +112,6 @@ const showSidebar = computed(() => {
   if (path === '/' || path === '/import') return false
   if (path === '/decrypt' || path === '/detection-result' || path === '/decrypt-result') return false
   if (path === '/landing' || path === '/site') return false
-  if (isAgreementRoute(path)) return false
   return !(path === '/wrapped' || path.startsWith('/wrapped/'))
 })
 </script>
@@ -365,44 +162,5 @@ html[data-theme='dark'] .theme-app-shell,
 html[data-theme='dark'] .theme-app-shell-setup,
 html[data-theme='dark'] .theme-app-shell-wrapped {
   background: var(--app-shell-bg);
-}
-
-.first-use-route-guard {
-  position: fixed;
-  inset: 0;
-  z-index: 30000;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  background: var(--app-surface-bg, #ffffff);
-  color: var(--app-text-secondary, #5f5f5f);
-  font-size: 14px;
-}
-
-html[data-first-use-route='agreement'] .first-use-route-guard,
-html[data-first-use-accepted='true'] .first-use-route-guard {
-  display: none;
-}
-
-.first-use-route-guard-copy {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 3px;
-}
-
-.first-use-route-guard-copy a {
-  color: var(--app-accent, #07c160);
-  font-size: 13px;
-  font-weight: 650;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-.first-use-route-guard img {
-  width: 36px;
-  height: 36px;
-  object-fit: contain;
 }
 </style>

@@ -540,8 +540,7 @@ const editingState = useChatEditing({
 
 const {
   contextMenu,
-  closeContextMenu,
-  closeModifyTextUnavailableDialog
+  closeContextMenu
 } = editingState
 
 const {
@@ -830,7 +829,6 @@ const resetAccountScopedState = () => {
   resetMessageState()
   searchState.resetSearchState()
   closeContextMenu()
-  closeModifyTextUnavailableDialog()
   clearContactProfileHoverHideTimer()
   closeContactProfileCard()
   resetVoiceBatchState()
@@ -1093,7 +1091,7 @@ const jumpToRouteMessage = async () => {
   await waitForNextPaint()
   for (let i = 0; i < 100 && isLoadingMessages.value; i++) await new Promise((resolve) => setTimeout(resolve, 100))
   if (routeUsername.value !== username || String(route.query.msg || '').trim() !== anchorId) return
-  await searchState.locateByAnchorId({ targetUsername: username, anchorId, kind: 'search', label: '' })
+  await searchState.locateByAnchorId({ targetUsername: username, anchorId, kind: 'message', label: '' })
 }
 
 watch(() => route.query.msg, (next, prev) => {

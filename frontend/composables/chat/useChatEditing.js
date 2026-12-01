@@ -1,6 +1,6 @@
 import { nextTick, ref, toRaw } from 'vue'
-import { useAdvancedFeaturesDialog } from '~/composables/useAdvancedFeaturesDialog'
 import { showErrorAlert } from '~/composables/useErrorNotice'
+import { LOCAL_MESSAGE_EDITING_ENABLED } from '~/lib/chat/local-editing'
 
 const CONTEXT_MENU_MARGIN = 8
 
@@ -21,7 +21,11 @@ export const useChatEditing = ({
 }) => {
   const contextMenu = ref(initialContextMenu())
   const contextMenuElement = ref(null)
-  const { openDialog: openFeatureUnavailableDialog } = useAdvancedFeaturesDialog()
+  // Placeholder until local editing exists; its entry points are hidden while
+  // LOCAL_MESSAGE_EDITING_ENABLED is false (see lib/chat/local-editing.js).
+  const openLocalMessageEditor = () => {
+    showErrorAlert('本地修改消息尚未实现')
+  }
 
   const closeContextMenu = () => {
     contextMenu.value = initialContextMenu()
@@ -217,8 +221,8 @@ export const useChatEditing = ({
   const onEditMessageClick = () => {
     const message = contextMenu.value.message
     closeContextMenu()
-    if (!isLikelyTextMessage(message)) return
-    openFeatureUnavailableDialog()
+    if (!LOCAL_MESSAGE_EDITING_ENABLED || !isLikelyTextMessage(message)) return
+    openLocalMessageEditor()
   }
 
   const onLocateQuotedMessageClick = async () => {
@@ -235,7 +239,8 @@ export const useChatEditing = ({
     contextMenu,
     contextMenuElement,
     closeContextMenu,
-    openFeatureUnavailableDialog,
+    localMessageEditingEnabled: LOCAL_MESSAGE_EDITING_ENABLED,
+    openLocalMessageEditor,
     openMediaContextMenu,
     isLikelyTextMessage,
     copyTextToClipboard,

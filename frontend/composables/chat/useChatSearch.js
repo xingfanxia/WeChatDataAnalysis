@@ -597,6 +597,9 @@ if (kind === 'date') {
 if (kind === 'first') {
   return '已从第一条消息开始阅读（上下文模式）'
 }
+if (kind === 'message') {
+  return '已定位到这条消息（上下文模式）'
+}
 return '已定位到搜索结果（上下文模式）'
 })
 

@@ -25,7 +25,7 @@
             type="button"
             class="group flex w-full flex-col items-start rounded-[6px] px-3 py-1.5 text-left transition select-none"
             :class="activeSection === item.key ? 'bg-[var(--app-accent)]' : 'hover:bg-[#f0f0f0]/60'"
-            @click="item.key === 'ai' ? openAiFeatures() : scrollToSection(item.key)"
+            @click="item.key === 'ai' ? openAiAssistant() : scrollToSection(item.key)"
           >
             <div class="text-[12px] font-medium" :class="activeSection === item.key ? 'text-white' : 'text-[#777] group-hover:text-[#333]'">
               {{ item.label }}
@@ -53,14 +53,14 @@
               <path d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
               <path d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
             </svg>
-            <h2 class="text-[13px] font-bold">{{ settingNavItems.find(i => i.key === activeSection)?.label || '设置' }}</h2>
+            <h2 class="text-[13px] font-bold">{{ headerTitle }}</h2>
           </div>
         </header>
 
-        <div ref="contentScrollRef" class="scrollbar-custom flex-1 overflow-y-auto px-4 pb-8 pt-1 space-y-8 sm:px-6" @scroll="onContentScroll">
+        <div ref="contentScrollRef" class="scrollbar-custom flex-1 overflow-y-auto px-4 pb-8 pt-1 space-y-8 sm:px-6" @scroll="onContentScroll" @wheel.passive="releasePinnedSection" @touchstart.passive="releasePinnedSection">
           
           <div v-if="!isDesktopEnv" class="rounded-[6px] border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] leading-relaxed text-amber-900">
-            当前为浏览器环境：开机自启动/关闭窗口/更新 不可用；“启动偏好”可正常使用；“后端端口”会尝试同步重启本机后端到新端口。
+            当前为浏览器环境：开机自启动/关闭窗口 不可用；“启动偏好”可正常使用；“后端端口”会尝试同步重启本机后端到新端口。
           </div>
 
           <section ref="desktopSectionRef">
@@ -254,9 +254,9 @@
 
           <section ref="aiSectionRef">
             <div class="mb-2.5 text-[12px] font-bold tracking-widest text-[var(--app-text-muted)]">AI 助手</div>
-            <button type="button" class="flex w-full items-center justify-between gap-4 rounded-[10px] border border-[var(--app-border)] bg-[var(--app-surface-bg)] px-3.5 py-3 text-left" @click="openAiFeatures">
-              <span><span class="block text-[13px] font-medium text-[var(--app-text-primary)]">高级版 AI 服务</span><span class="mt-0.5 block text-[11px] text-[var(--app-text-muted)]">聊天问答、内容总结与消息出处</span></span>
-              <span class="shrink-0 text-[12px] text-[var(--app-accent)]">了解高级版</span>
+            <button type="button" class="flex w-full items-center justify-between gap-4 rounded-[10px] border border-[var(--app-border)] bg-[var(--app-surface-bg)] px-3.5 py-3 text-left" @click="openAiAssistant">
+              <span><span class="block text-[13px] font-medium text-[var(--app-text-primary)]">打开 AI 助手</span><span class="mt-0.5 block text-[11px] text-[var(--app-text-muted)]">聊天问答、内容总结与消息出处；模型和密钥在助手页的设置里配置</span></span>
+              <span class="shrink-0 text-[12px] text-[var(--app-accent)]">打开</span>
             </button>
           </section>
 
@@ -588,7 +588,7 @@
                 <div class="flex items-center justify-between gap-3">
                   <div class="min-w-0 flex-1">
                     <div class="text-[13px] font-medium text-[#222]">自动获取原图</div>
-                    <div class="mt-0.5 text-[11px] text-[#909090]">本地缺原图时自动联网拉取原图，按套餐额度计费。关闭后仅显示本地已有图片。</div>
+                    <div class="mt-0.5 text-[11px] text-[#909090]">本地缺原图时从第三方 WxCDN 服务拉取原图（付费服务，默认关闭）。关闭后仅显示本地已有图片。</div>
                   </div>
                   <button
                     type="button"
@@ -600,52 +600,6 @@
                   >
                     <span class="settings-switch-thumb" :class="cdnImageEnabled ? 'translate-x-[20px]' : 'translate-x-0'" />
                   </button>
-                </div>
-              </div>
-              <div class="px-3.5 py-3">
-                <div class="flex items-center justify-between gap-3">
-                  <div class="min-w-0 flex-1">
-                    <div class="text-[13px] font-medium text-[#222]">套餐与额度</div>
-                    <div class="mt-0.5 text-[11px] text-[#909090]">查看当前版本、剩余额度与重置时间，输入兑换码激活。</div>
-                  </div>
-                  <button
-                    type="button"
-                    class="shrink-0 rounded-[6px] border border-[#e2e2e2] bg-[#fafafa] px-2.5 py-1 text-[12px] text-[#222] transition hover:bg-[#f0f0f0]"
-                    @click="openPlanWindow('manual')"
-                  >
-                    打开套餐
-                  </button>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <section ref="updatesSectionRef">
-            <div class="mb-2.5 text-[12px] font-bold text-[#999] tracking-widest">更新</div>
-            <div class="overflow-hidden rounded-[10px] border border-[#e7e7e7] bg-white divide-y divide-[#ececec]">
-              <div class="px-3.5 py-3">
-                <div class="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between">
-                  <div class="min-w-0 flex-1">
-                    <div class="text-[13px] font-medium text-[#222]">当前版本</div>
-                    <div class="mt-0.5 text-[11px] text-[#909090]">{{ desktopVersionText }}</div>
-                  </div>
-                  <button
-                    type="button"
-                    class="shrink-0 rounded-[6px] border border-[#e2e2e2] bg-[#fafafa] px-2.5 py-1 text-[12px] text-[#222] transition hover:bg-[#f0f0f0] disabled:cursor-not-allowed disabled:opacity-50"
-                    :disabled="!isDesktopEnv || desktopUpdate.manualCheckLoading.value"
-                    @click="onDesktopCheckUpdates"
-                  >
-                    {{ desktopUpdate.manualCheckLoading.value ? '检查中...' : '检查桌面版更新' }}
-                  </button>
-                </div>
-                <div v-if="desktopUpdate.lastCheckMessage.value" class="mt-2 rounded-[6px] bg-[#f9f9f9] border border-[#eee] px-2.5 py-1.5 text-[11px] text-[#666] whitespace-pre-wrap break-words">
-                  <ErrorNotice
-                    v-if="desktopUpdateLastCheckFailed"
-                    :message="desktopUpdate.lastCheckMessage.value"
-                    compact
-                    manual
-                  />
-                  <template v-else>{{ desktopUpdate.lastCheckMessage.value }}</template>
                 </div>
               </div>
             </div>
@@ -703,22 +657,27 @@ const props = defineProps({
 
 const emit = defineEmits(['close'])
 const api = useApi()
-const { openPlanWindow } = usePlanWindow()
-const { openDialog: openAdvancedFeaturesDialog } = useAdvancedFeaturesDialog()
 
 const settingNavItems = [
   { key: 'desktop', label: '桌面行为', hint: '启动 / 关闭 / 端口' },
-  { key: 'ai', label: 'AI 助手', hint: '高级版功能' },
+  { key: 'ai', label: 'AI 助手', hint: '打开助手页' },
   { key: 'agent', label: '接口与 MCP', hint: 'MCP 地址 / 访问令牌' },
   { key: 'voice', label: '语音转文字', hint: 'CPU / NVIDIA GPU' },
   { key: 'keys', label: '数据库与密钥', hint: '密钥查看 / 复制' },
   { key: 'startup', label: '启动偏好', hint: '默认页面' },
   { key: 'media', label: '聊天与媒体', hint: '原图获取' },
-  { key: 'updates', label: '更新', hint: '版本信息 / 检查更新' },
   { key: 'sns', label: '朋友圈', hint: '图片缓存策略' },
 ]
 
 const activeSection = ref(settingNavItems[0].key)
+// The header repeats the active section's name only once that section's own
+// label has scrolled out of view, so a section title is never shown twice.
+const activeSectionLabelVisible = ref(true)
+const headerTitle = computed(() => (
+  activeSectionLabelVisible.value
+    ? '设置'
+    : settingNavItems.find(i => i.key === activeSection.value)?.label || '设置'
+))
 const contentScrollRef = ref(null)
 const desktopSectionRef = ref(null)
 const desktopLogFileRef = ref(null)
@@ -728,17 +687,9 @@ const agentSectionRef = ref(null)
 const keysSectionRef = ref(null)
 const startupSectionRef = ref(null)
 const mediaSectionRef = ref(null)
-const updatesSectionRef = ref(null)
 const snsSectionRef = ref(null)
 
 const isDesktopEnv = ref(false)
-const desktopUpdate = useDesktopUpdate()
-
-const desktopVersionText = computed(() => {
-  if (!isDesktopEnv.value) return '仅桌面端可用'
-  const v = String(desktopUpdate.currentVersion.value || '').trim()
-  return v || '—'
-})
 
 const desktopDefaultToChatWhenData = ref(true)
 
@@ -975,7 +926,6 @@ const sectionElements = computed(() => [
   { key: 'keys', el: keysSectionRef.value },
   { key: 'startup', el: startupSectionRef.value },
   { key: 'media', el: mediaSectionRef.value },
-  { key: 'updates', el: updatesSectionRef.value },
   { key: 'sns', el: snsSectionRef.value },
 ])
 
@@ -983,6 +933,8 @@ const scrollToSection = (key) => {
   const scrollHost = contentScrollRef.value
   const target = sectionElements.value.find((item) => item.key === key)?.el
   activeSection.value = key
+  activeSectionLabelVisible.value = true
+  pinnedSection = key
   if (!scrollHost || !target) return
   // offsetTop 相对定位祖先计算，会把设置页固定标题栏的高度重复计入。
   const targetTop = scrollHost.scrollTop + target.getBoundingClientRect().top - scrollHost.getBoundingClientRect().top
@@ -1024,6 +976,11 @@ const scrollToFocusTarget = async () => {
   })
 }
 
+// Sections near the end can never reach the top of the scroll area; when the
+// list is scrolled to the bottom, keep the section the user clicked active.
+let pinnedSection = ''
+const releasePinnedSection = () => { pinnedSection = '' }
+
 const onContentScroll = () => {
   const scrollHost = contentScrollRef.value
   if (!scrollHost) return
@@ -1034,26 +991,39 @@ const onContentScroll = () => {
       && targetRect.top < scrollRect.bottom - 16
     if (targetIsVisible) {
       activeSection.value = 'desktop'
+      activeSectionLabelVisible.value = !desktopSectionRef.value
+        || desktopSectionRef.value.getBoundingClientRect().top >= scrollRect.top - 4
       return
     }
   }
   const position = scrollHost.scrollTop + 120
   const hostTop = scrollHost.getBoundingClientRect().top
   let current = settingNavItems[0].key
+  let currentEl = null
   for (const section of sectionElements.value) {
     if (!section.el) continue
-    if (scrollHost.scrollTop + section.el.getBoundingClientRect().top - hostTop <= position) current = section.key
+    if (scrollHost.scrollTop + section.el.getBoundingClientRect().top - hostTop <= position) {
+      current = section.key
+      currentEl = section.el
+    }
+  }
+  const atBottom = scrollHost.scrollTop + scrollHost.clientHeight >= scrollHost.scrollHeight - 2
+  const pinnedEl = atBottom && pinnedSection ? sectionElements.value.find((item) => item.key === pinnedSection)?.el : null
+  if (pinnedEl && pinnedEl.getBoundingClientRect().top >= hostTop - 4) {
+    current = pinnedSection
+    currentEl = pinnedEl
   }
   activeSection.value = current
+  activeSectionLabelVisible.value = !currentEl || currentEl.getBoundingClientRect().top >= hostTop - 4
 }
 
 const handleClose = () => {
   emit('close')
 }
 
-const openAiFeatures = () => {
+const openAiAssistant = async () => {
   handleClose()
-  openAdvancedFeaturesDialog()
+  await navigateTo('/ai')
 }
 
 const onEscKeydown = (event) => {
@@ -1992,10 +1962,6 @@ const toggleSnsUseCache = () => {
   writeLocalBoolSetting(SNS_SETTING_USE_CACHE_KEY, next)
 }
 
-const onDesktopCheckUpdates = async () => {
-  await desktopUpdate.manualCheck()
-}
-
 const refreshSettingsDialogData = async () => {
   if (!process.client || typeof window === 'undefined') return
 
@@ -2008,7 +1974,6 @@ const refreshSettingsDialogData = async () => {
 
 
   if (isDesktopEnv.value) {
-    void desktopUpdate.initListeners()
     tasks.push(refreshDesktopAutoLaunch())
     tasks.push(refreshDesktopCloseBehavior())
     tasks.push(refreshDesktopOutputDir())
@@ -2032,9 +1997,6 @@ watch(() => props.focusTarget, async () => {
   if (!props.open) return
   await scrollToFocusTarget()
 })
-const desktopUpdateLastCheckFailed = computed(() => /失败|错误|异常/.test(
-  String(desktopUpdate.lastCheckMessage.value || '')
-))
 
 onMounted(async () => {
   if (process.client && typeof window !== 'undefined') {

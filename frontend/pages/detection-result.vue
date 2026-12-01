@@ -281,20 +281,6 @@
         </div>
       </section>
     </main>
-
-    <GuideDialog
-      v-if="guideConfig"
-      :open="guideOpen"
-      :eyebrow="guideConfig.eyebrow"
-      :title="guideConfig.title"
-      :description="guideConfig.description"
-      :details="guideConfig.details"
-      :note="guideConfig.note"
-      :primary-label="guideConfig.primaryLabel"
-      :tone="guideConfig.tone"
-      @primary="confirmGuide"
-      @close="closeGuide"
-    />
   </div>
 </template>
 
@@ -316,75 +302,8 @@ const isPickingWechatInstallPath = ref(false)
 const platformCapabilities = ref({ platform: '' })
 const isMacos = computed(() => platformCapabilities.value?.platform === 'macos')
 const STORAGE_KEY = 'wechat_data_root_path'
-const guideMode = ref('')
-const guideOpen = computed(() => !!guideMode.value)
-
-const GUIDE_CONFIGS = {
-  detection: {
-    eyebrow: '开始前确认',
-    title: '请先登录电脑版微信',
-    description: '登录状态会帮助系统识别当前账号，也能减少后续获取密钥时的失败。这里只做操作提醒，不会检查或限制您的微信状态。',
-    details: [
-      '启动电脑版微信并登录准备处理的账号',
-      '等待微信主界面和最近会话加载完成',
-      '检测与密钥获取期间尽量不要退出或切换账号'
-    ],
-    note: '如果暂时不方便登录，也可以继续检测并在后续手动补充路径。',
-    primaryLabel: '我知道了，继续检测',
-    tone: 'guide'
-  },
-  dataPath: {
-    eyebrow: '目录选择提示',
-    title: '请选择微信数据根目录',
-    description: '这里需要的是聊天数据所在的账号目录或其上级目录，不是微信客户端应用本身。',
-    details: [
-      '优先选择包含账号目录和 db_storage 的文件夹',
-      '不要选择微信应用程序或单个数据库文件',
-      '选择完成后，系统会立即使用该目录重新检测'
-    ],
-    note: '不确定目录时可以取消选择，自动检测结果不会被删除。',
-    primaryLabel: '我知道了，选择数据目录',
-    tone: 'info'
-  },
-  installPath: {
-    eyebrow: '目录选择提示',
-    title: '请选择微信安装目录',
-    description: '这里需要的是微信客户端程序所在位置，与存放聊天记录的 xwechat_files 数据目录不同。',
-    details: [
-      '选择包含 Weixin.exe 或 WeChat.exe 的文件夹',
-      '不要选择 xwechat_files 或 db_storage 文件夹',
-      '该路径主要用于后续一键获取数据库密钥'
-    ],
-    note: '如果微信安装在默认位置，系统通常可以自动识别，此项也可以暂不选择。',
-    primaryLabel: '我知道了，选择安装目录',
-    tone: 'info'
-  }
-}
-
-const guideConfig = computed(() => GUIDE_CONFIGS[guideMode.value] || null)
-
-const openGuide = (mode) => {
-  guideMode.value = mode
-}
-
-const closeGuide = () => {
-  const mode = guideMode.value
-  guideMode.value = ''
-  if (mode === 'detection') void startDetection()
-}
-
-const confirmGuide = () => {
-  const mode = guideMode.value
-  guideMode.value = ''
-
-  if (mode === 'detection') {
-    void startDetection()
-  } else if (mode === 'dataPath') {
-    void pickDataDirectory()
-  } else if (mode === 'installPath') {
-    void performPickWechatInstallDirectory()
-  }
-}
+// Fork: no reminder dialogs before detection or the folder pickers; the
+// pickers' own titles say which folder to choose.
 
 const isDesktopShell = () => {
   if (!process.client || typeof window === 'undefined') return false
@@ -427,7 +346,7 @@ const pickDataDirectory = async () => {
   }
 }
 
-const handlePickDirectory = () => openGuide('dataPath')
+const handlePickDirectory = () => pickDataDirectory()
 
 const persistWechatInstallPath = () => {
   const normalized = normalizeWechatInstallPath(wechatInstallPath.value)
@@ -474,7 +393,7 @@ const performPickWechatInstallDirectory = async () => {
   }
 }
 
-const pickWechatInstallDirectory = () => openGuide('installPath')
+const pickWechatInstallDirectory = () => performPickWechatInstallDirectory()
 
 // 将检测到的账号排在第一位
 const sortedAccounts = computed(() => {
@@ -620,6 +539,6 @@ onMounted(async () => {
       }
     }
   }
-  openGuide('detection')
+  void startDetection()
 })
 </script>

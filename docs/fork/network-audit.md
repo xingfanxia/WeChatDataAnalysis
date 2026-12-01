@@ -22,12 +22,12 @@
 | `dl.fqyw.love/desktop-updates/...`（「高级版」过渡更新） | 用浏览器打开下载地址 | 2.10.1 打包版检查更新时 | **关闭**：同样在 `isAutoUpdateEnabled()` 之后 | `desktop/src/main.cjs` `getTransitionUpdateInfo` |
 | GitHub Releases 上游源码运行时（闭源原生核心） | 用 curl 下载 `wechatdataanalysis-macos-source-runtime-arm64-*.tar.gz` | 源码开发模式启动时（`npm run dev`、直接 `electron .`） | **不下载**：`dev.cjs` 和 `main.cjs` 在独立模式下跳过 `ensureSourceNativeCore` 及原生核心校验 | `desktop/scripts/dev.cjs`、`desktop/src/main.cjs` |
 | 本机钥匙串（不是网络） | 把上游私有 PKI 根证书装进用户钥匙串并设为代码签名信任 | 上游 macOS 打包版每次启动 | **不装**：独立模式跳过 `ensureMacosPrivatePkiTrust` | `desktop/src/main.cjs` |
-| `wxcdn.c3o.re`（付费 WxCDN） | `POST /token` 上传账号目录名和微信的 `global_config`、`global_config.crc` 两个文件；`/download` 带 fileid，本地解不开时还会把图片 AES 密钥发给服务端 | 套餐窗口打开或连接时；设置里打开「本地缺原图时自动从 CDN 获取」后；上游还会在点「尝试加载大图」时自动走它 | **只在用户明确启用后**：套餐窗口照常；「尝试加载大图」只有在设置里开了 CDN 下载，或已在套餐窗口连接过账号时才会连 WxCDN，否则只找本地 | `cdn_image_service.standalone_implicit_download_allowed`、`routers/chat_media.py`（本次加闸）；客户端代码原样保留 |
+| `wxcdn.c3o.re`（付费 WxCDN） | `POST /token` 上传账号目录名和微信的 `global_config`、`global_config.crc` 两个文件；`/download` 带 fileid，本地解不开时还会把图片 AES 密钥发给服务端 | 上游的套餐窗口打开或连接时；设置里打开「自动获取原图」后；上游还会在点「尝试加载大图」时自动走它 | **只在用户明确启用后**：fork 界面已去掉套餐窗口，只留设置里的「自动获取原图」开关（默认关）；「尝试加载大图」只有在开了这个开关，或以前在套餐窗口连接过账号时才会连 WxCDN，否则只找本地 | `cdn_image_service.standalone_implicit_download_allowed`、`routers/chat_media.py`（本次加闸）；客户端代码原样保留 |
 | `view.free.c3o.re/api/key`（远程图片密钥解析，WxCDN 同一家） | 上传账号目录名和 `global_config`、`global_config.crc` | 「获取图片密钥」时本地派生和验真都失败后的最后一步 | **默认关**：要设 `WECHAT_TOOL_ALLOW_REMOTE_IMAGE_KEY=1` 才会发；否则报错并说明原因 | `key_service.fetch_and_save_remote_keys`（本次加闸） |
-| `wuuud.com`（官网）、`t.me/...`（开发者联系方式） | 无，系统浏览器打开链接 | 只有用户点侧栏或套餐窗口里的链接时 | 保留（用户点击） | `frontend/components/SidebarRail.vue`、`frontend/lib/developer-support.js` |
+| `wuuud.com`（官网）、`t.me/...`（开发者联系方式） | 无，系统浏览器打开链接 | 上游在侧栏「Pro」和套餐/高级版弹窗里放了这些链接 | **已去掉**：fork 前端删了这些入口和 `lib/developer-support.js` | — |
 | `dl.fqyw.love`、`wuuud.com/changelog`（发版工具） | 上游发版 | 只在上游维护者运行 `tools/publish-desktop-release.py` 时 | fork 不用 | `tools/publish-desktop-release.py` |
 
-前端没有单独轮询上游的更新弹窗：`useDesktopUpdate.js` 只通过桌面 IPC 调主进程，普通浏览器里什么都不做，桌面版里主进程已关掉更新，所以前端没改。
+前端没有单独轮询上游的更新弹窗。fork 前端已删掉更新弹窗、设置里的「更新」栏和 `useDesktopUpdate.js`（它原本只通过桌面 IPC 调主进程）。
 
 ## 保留的外部请求（不是上游）
 
