@@ -30,9 +30,13 @@ from .changes import (
     refresh_session_last_message,
     session_snapshot,
 )
+from . import journal
+from .archive import retention_enabled
 from .events import EventHub
 from .mirror import DatabaseMirror, SourceBusyError, SourceNotReadyError, source_signature
 from .publish import OutputBusyError, publish_mirror
+from .retention import RetentionBook, flag_retained_previews
+from .search_index import IndexChange, SearchIndexFollower
 from .sqlcipher import KeyCache, KeyMismatchError
 
 logger = get_logger(__name__)
@@ -87,11 +91,16 @@ class AccountConfig:
 
 
 class AccountSync:
-    def __init__(self, name: str, state_dir: Path, events: EventHub, stop: threading.Event) -> None:
+    def __init__(
+        self, name: str, state_dir: Path, events: EventHub, stop: threading.Event,
+        index: Optional[SearchIndexFollower] = None,
+    ) -> None:
         self.name = name
         self.state_dir = Path(state_dir)
         self.events = events
         self._stop = stop
+        self.index = index
+        self.retention = RetentionBook(self.state_dir)
         self.config: Optional[AccountConfig] = None
         self.keys: Optional[KeyCache] = None
         self.key_fp = ""
@@ -139,6 +148,7 @@ class AccountSync:
             # The previous leader changed mirrors and outputs: start from disk.
             self.mirrors.clear()
             self.table_max.clear()
+            self.retention.reset()
             self.sessions = None
             self.published = self._load_published()
             self.follower = False
@@ -211,7 +221,9 @@ class AccountSync:
                 mirror = self.mirrors[name] = DatabaseMirror(name, source, mirror_dir, tmp_dir)
             try:
                 if force_full or not mirror.is_current():
-                    update = mirror.update(self.keys, force_full=force_full)
+                    track = is_message_db(name) and retention_enabled()
+                    update = mirror.update(self.keys, force_full=force_full, track_rows=track)
+                    self.retention.note_touched(name, update.touched_rows)
                     pages += update.changed_pages
                     rebuilt += int(update.rebuilt)
                     if update.changed:
@@ -255,6 +267,8 @@ class AccountSync:
                 self.name, trigger, len(published), pages, rebuilt, new_messages, elapsed_ms,
                 self.last_run["mirrorMs"], self.last_run["publishMs"],
             )
+        if self.index is not None and not self.catch_up_done:
+            self.index.submit(config.account_dir, [])  # first cycle: let the index reconcile what it misses
         if transient:
             return self.fail("output_busy" if busy_outputs else "source_busy")
         self.consecutive_failures = 0
@@ -288,14 +302,32 @@ class AccountSync:
             self.sessions = session_snapshot(account_dir / "session.db")
         published: list[str] = []
         archived = 0
+        retain = retention_enabled()
+        index_changes: list[IndexChange] = []
         for name in order:
+            mirror = self.mirrors[name]
+            kept = self.retention.archive(account_dir, name, mirror.path) if retain and is_message_db(name) else None
+            keep_sessions = (
+                self.retention.sessions_to_keep(account_dir, self.sessions or {}, mirror.path)
+                if retain and name == "session.db" else None
+            )
             try:
-                result = publish_mirror(self.mirrors[name].path, account_dir / name)
+                result = publish_mirror(mirror.path, account_dir / name, retention=retain, retain_sessions=keep_sessions)
             except OutputBusyError as exc:
                 busy.append(name)
                 logger.info("[standalone-sync] output busy, will retry db=%s: %s", name, exc)
                 continue
             archived += result.archived_rows if name == "sns.db" else 0
+            if name == "session.db":
+                self.retention.retained_sessions = result.retained_sessions
+            if kept is not None:
+                index_changes += self.retention.published(account_dir, name, *kept)
+                if kept[0].archive:
+                    self.events.publish({"type": "archived", "account": self.name, "database": name,
+                                         "rows": sum(len(v) for v in kept[0].archived_rows.values()),
+                                         "droppedTables": len(kept[0].dropped_tables),
+                                         "edits": sum(len(v) for v in kept[0].history_rows.values()),
+                                         "ts": int(time.time() * 1000)})
             published.append(name)
 
         catch_up = not self.catch_up_done
@@ -325,10 +357,20 @@ class AccountSync:
         if affected:
             try:
                 refresh_session_last_message(account_dir, affected)
+                flag_retained_previews(account_dir / "session.db")
             except Exception:
                 logger.exception("[standalone-sync] session preview refresh failed account=%s", self.name)
         self._record_published(account_dir, published, preview_written=bool(affected))
 
+        # Journal first: a waiter woken by the in-process event reads it.
+        if events:
+            journal.append(self.name, events)
+        if self.index is not None:
+            index_changes += [
+                IndexChange("add", e["database"], e["table"], e["username"], after_id=e["fromLocalId"], to_id=e["toLocalId"])
+                for e in events if e.get("username")
+            ]
+            self.index.submit(account_dir, index_changes)
         now_ms = int(time.time() * 1000)
         for event in events:
             self.events.publish(event)
@@ -422,4 +464,7 @@ class AccountSync:
             "databasesTotal": len(databases),
             "databases": databases,
             "lastRun": dict(self.last_run),
+            "retention": self.retention.status(config.account_dir, enabled=retention_enabled()),
+            "searchIndex": self.index.status(self.name) if self.index is not None else {"state": "off"},
+            "journal": dict(zip(("epoch", "lastSeq"), journal.head(self.name))),
         }

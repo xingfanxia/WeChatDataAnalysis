@@ -7,7 +7,13 @@ plus whatever the app added to the previous output copy:
   `session_last_message` cache table, `sns.db`'s `idx_sns_timeline_user_tid`),
   copied with their rows;
 - Moments rows WeChat has evicted from its cache: `SnsTimeLine` is an
-  append-only archive in this app (see `routers/sns.py::sync_sns_realtime_timeline_latest`).
+  append-only archive in this app (see `routers/sns.py::sync_sns_realtime_timeline_latest`);
+- conversations WeChat deleted whose messages the fork keeps (`archive.py`):
+  their `SessionTable` row stays, flagged "[已在微信中删除]", listed in
+  `fork_retained_sessions`.
+
+Chat tables WeChat dropped are not carried here; `archive.py` moves them to
+the database's `_fork_archive` sibling before publishing.
 
 The swap is an atomic rename, so readers see either the old or the new file.
 """
@@ -17,10 +23,13 @@ from __future__ import annotations
 import os
 import shutil
 import sqlite3
+import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Optional
 
 from ..logging_config import get_logger
+from .btree import MSG_TABLE_RE
 from .mirror import clone_file
 
 logger = get_logger(__name__)
@@ -28,6 +37,8 @@ logger = get_logger(__name__)
 # table -> key column of rows that must survive WeChat-side deletion.
 _ARCHIVE_TABLES = {"sns.db": {"SnsTimeLine": "tid"}}
 _SIDECARS = ("-journal", "-wal")
+RETAINED_SESSIONS = "fork_retained_sessions"
+DELETED_FLAG = "[已在微信中删除] "
 
 
 class OutputBusyError(RuntimeError):
@@ -39,6 +50,7 @@ class PublishResult:
     name: str
     carried_objects: int
     archived_rows: int
+    retained_sessions: int = 0
 
 
 def _quote(name: str) -> str:
@@ -73,13 +85,22 @@ def _objects(conn: sqlite3.Connection, schema: str) -> dict[tuple[str, str], tup
     return {(str(t), str(n)): (str(tbl), str(sql)) for t, n, tbl, sql in rows}
 
 
-def _carry_over(new_path: Path, old_path: Path, name: str) -> tuple[int, int]:
+def _carry_over(
+    new_path: Path, old_path: Path, name: str, *, retention: bool, retain_sessions: list[str]
+) -> tuple[int, int, int]:
     conn = sqlite3.connect(str(new_path), uri=True)
     try:
         conn.execute("ATTACH DATABASE ? AS old", (Path(old_path).resolve().as_uri() + "?mode=ro",))
         new_objects = _objects(conn, "main")
         old_objects = _objects(conn, "old")
-        extra = [(key, value) for key, value in old_objects.items() if key not in new_objects]
+        extra = [
+            (key, value)
+            for key, value in old_objects.items()
+            if key not in new_objects
+            # Dropped chat tables live in the `_fork_archive` file, not in the live clone.
+            and not MSG_TABLE_RE.match(key[1]) and not MSG_TABLE_RE.match(value[0])
+            and (retention or key[1] != RETAINED_SESSIONS)
+        ]
         new_tables = {n for (t, n) in new_objects if t == "table"}
         carried = 0
         # Tables first so indexes/triggers/views can reference them.
@@ -110,13 +131,64 @@ def _carry_over(new_path: Path, old_path: Path, name: str) -> tuple[int, int]:
                 f"WHERE {_quote(key)} NOT IN (SELECT {_quote(key)} FROM main.{_quote(table)})"
             )
             archived += max(0, int(cursor.rowcount or 0))
+        sessions = _retain_sessions(conn, retain_sessions) if retention and name == "session.db" else 0
         conn.commit()
-        return carried, archived
+        return carried, archived, sessions
     finally:
         conn.close()
 
 
-def publish_mirror(mirror: Path, output: Path) -> PublishResult:
+def _retain_sessions(conn: sqlite3.Connection, newly_deleted: list[str]) -> int:
+    """Keep SessionTable rows of conversations WeChat deleted but the fork still has messages for."""
+
+    tables = {str(r[0]) for r in conn.execute("SELECT name FROM main.sqlite_master WHERE type='table'")}
+    old_tables = {str(r[0]) for r in conn.execute("SELECT name FROM old.sqlite_master WHERE type='table'")}
+    if "SessionTable" not in tables or "SessionTable" not in old_tables:
+        return 0
+    registry = set()
+    if RETAINED_SESSIONS in tables:
+        registry = {str(r[0]) for r in conn.execute(f"SELECT username FROM main.{RETAINED_SESSIONS}")}
+    wanted = registry | set(newly_deleted)
+    if not wanted:
+        return 0
+    conn.execute(
+        f"CREATE TABLE IF NOT EXISTS main.{RETAINED_SESSIONS}(username TEXT PRIMARY KEY, retained_at INTEGER NOT NULL)"
+    )
+    live = {str(r[0]) for r in conn.execute("SELECT username FROM main.SessionTable")}
+    back = sorted(registry & live)  # WeChat shows the conversation again
+    conn.executemany(f"DELETE FROM main.{RETAINED_SESSIONS} WHERE username=?", [(u,) for u in back])
+    new_cols = [str(r[1]) for r in conn.execute("PRAGMA main.table_info(SessionTable)")]
+    old_cols = {str(r[1]) for r in conn.execute("PRAGMA old.table_info(SessionTable)")}
+    cols = ", ".join(_quote(c) for c in new_cols if c in old_cols)
+    now = int(time.time())
+    kept: list[str] = []
+    for username in sorted(wanted - live):
+        cursor = conn.execute(
+            f"INSERT INTO main.SessionTable({cols}) SELECT {cols} FROM old.SessionTable WHERE username=?", (username,)
+        )
+        if cursor.rowcount:
+            kept.append(username)
+            conn.execute(f"INSERT OR IGNORE INTO main.{RETAINED_SESSIONS}(username, retained_at) VALUES (?, ?)",
+                         (username, now))
+    if kept:
+        marks = ",".join("?" * len(kept))
+        conn.execute(
+            f"UPDATE main.SessionTable SET summary = ? || COALESCE(summary, '') "
+            f"WHERE username IN ({marks}) AND COALESCE(summary, '') NOT LIKE ?",
+            [DELETED_FLAG, *kept, DELETED_FLAG + "%"],
+        )
+        if conn.execute("SELECT 1 FROM main.sqlite_master WHERE type='table' AND name='session_last_message'").fetchone():
+            conn.execute(
+                f"UPDATE main.session_last_message SET preview = ? || preview "
+                f"WHERE username IN ({marks}) AND preview NOT LIKE ?",
+                [DELETED_FLAG, *kept, DELETED_FLAG + "%"],
+            )
+    return len(kept)
+
+
+def publish_mirror(
+    mirror: Path, output: Path, *, retention: bool = True, retain_sessions: Optional[list[str]] = None
+) -> PublishResult:
     """Replace `output` with a copy of `mirror` that keeps the app's additions."""
 
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -128,7 +200,7 @@ def publish_mirror(mirror: Path, output: Path) -> PublishResult:
             pass
     if not clone_file(mirror, tmp):
         shutil.copyfile(mirror, tmp)
-    carried = archived = 0
+    carried = archived = sessions = 0
     lock_conn = None
     try:
         if output.exists():
@@ -140,7 +212,9 @@ def publish_mirror(mirror: Path, output: Path) -> PublishResult:
                 lock_conn.execute("BEGIN IMMEDIATE")
             except sqlite3.OperationalError as exc:
                 raise OutputBusyError(f"{output.name} is locked by another writer") from exc
-            carried, archived = _carry_over(tmp, output, output.name)
+            carried, archived, sessions = _carry_over(
+                tmp, output, output.name, retention=retention, retain_sessions=list(retain_sessions or [])
+            )
         os.replace(tmp, output)
     finally:
         if lock_conn is not None:
@@ -153,4 +227,4 @@ def publish_mirror(mirror: Path, output: Path) -> PublishResult:
             tmp.unlink()
         except FileNotFoundError:
             pass
-    return PublishResult(name=output.name, carried_objects=carried, archived_rows=archived)
+    return PublishResult(name=output.name, carried_objects=carried, archived_rows=archived, retained_sessions=sessions)

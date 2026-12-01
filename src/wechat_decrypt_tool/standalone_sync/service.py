@@ -31,6 +31,7 @@ from ..standalone import is_standalone
 from . import runtime
 from .account import ERROR_TEXT, AccountConfig, AccountSync
 from .events import EventHub
+from .search_index import SearchIndexFollower
 
 logger = get_logger(__name__)
 
@@ -73,6 +74,7 @@ class StandaloneSyncService:
         self._watch_failed = False
         self._retry_soon = False
         self._disabled = False
+        self._index = SearchIndexFollower(self._stop)
 
     # -- lifecycle -------------------------------------------------------
     def start(self) -> None:
@@ -81,7 +83,10 @@ class StandaloneSyncService:
         runtime.set_active(True)
         if not _enabled():
             self._disabled = True
-            logger.info("[standalone-sync] disabled by WECHAT_TOOL_STANDALONE_SYNC=0; reads use the existing sqlite")
+            logger.info(
+                "[standalone-sync] disabled by WECHAT_TOOL_STANDALONE_SYNC=0: this backend will not sync or write "
+                "the output databases; reads use the existing sqlite"
+            )
             return
         with self._mu:
             if self._thread is not None and self._thread.is_alive():
@@ -157,7 +162,8 @@ class StandaloneSyncService:
         with self._cycle_lock:
             retry = False
             configs = self._safe_configs()
-            self._ensure_watchers(configs)
+            if threading.current_thread() is self._thread:  # inline `run_now` calls do not start watchers
+                self._ensure_watchers(configs)
             for config in configs:
                 if self._stop.is_set():
                     break
@@ -243,7 +249,9 @@ class StandaloneSyncService:
         with self._mu:
             acct = self._accounts.get(name)
             if acct is None:
-                acct = AccountSync(name, get_output_dir() / "standalone_sync" / name, self.events, self._stop)
+                acct = AccountSync(
+                    name, get_output_dir() / "standalone_sync" / name, self.events, self._stop, index=self._index
+                )
                 self._accounts[name] = acct
             return acct
 

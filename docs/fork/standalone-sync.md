@@ -14,6 +14,10 @@
 | `service.py` | 线程、文件监听、手动触发、状态汇总 |
 | `events.py` | 进程内事件订阅 |
 | `runtime.py` | `sync_owns_reads()` 开关，读接口据此不碰原生核心 |
+| `btree.py` | 读 SQLite b-tree：页属于哪张聊天表、叶子页上有哪些行 |
+| `archive.py`、`retention.py` | 归档保留：微信删掉或改写的消息存进 `_fork_archive` 文件 |
+| `search_index.py` | 让 `chat_search_index.db` 跟着同步增量更新 |
+| `journal.py`、`waiter.py` | 磁盘上的新消息日志和长轮询，供 `wechat_wait_for_messages` 使用 |
 
 ## 怎么做的
 
@@ -28,7 +32,8 @@
 4. **发布**：镜像有变化时，把它 clone 成临时文件，把应用自己加进旧输出库的东西搬过去，再原子 rename 覆盖输出库。读接口看到的要么是旧文件，要么是新文件。发布前会处理旧输出库遗留的 `-journal` / `-wal`，并持有它的写锁直到替换完成。消息库先发布，`session.db` 最后发布。
 5. **变化与事件**：比较每张 `Msg_<md5>` 表的 `max(local_id)` 得到每个会话的新消息；逐行比较 `SessionTable` 得到有变化的会话。随后只为这些会话重算 `session.db` 里的 `session_last_message` 预览缓存，并发出事件。
 6. **发布记录**：`output/standalone_sync/<账号>/state.json` 记下每个库发布时的镜像版本号和输出文件的 stat。镜像改了但没发布成功（例如输出库被占用），下一轮或重启后会补发；输出库被别人替换或改写时也会重新发布。
-7. **多个后端**：同一数据目录下用 `sync.lock` 选出一个后端负责同步，其他后端只读（状态 `follower`），领头的退出后下一轮接手。跟随者读到的数据同样是新的，但它自己的消息推送要等接手后才有。
+7. **多个后端**：同一数据目录下用 `sync.lock` 选出一个后端负责同步，其他后端只读（状态 `follower`），领头的退出后下一轮接手。跟随者读到的数据同样是新的，但它自己的 SSE 推送要等接手后才有（`wechat_wait_for_messages` 不受影响，见下）。
+8. **开发时的后端**：在仓库根目录启动的后端默认数据目录是仓库的 `output/`，会把它当成自己的同步目标。只想读、不想同步时启动前设 `WECHAT_TOOL_STANDALONE_SYNC=0`，日志里会有一行 `[standalone-sync] disabled by WECHAT_TOOL_STANDALONE_SYNC=0: this backend will not sync or write the output databases`。要同步就用自己的数据目录（`WECHAT_TOOL_DATA_DIR=...`）。
 
 ## 保留应用自己的数据
 
@@ -44,7 +49,39 @@
 
 不在输出库里的应用数据不受影响：语音转写（`_cache/*.sqlite3`）、搜索索引（`chat_search_index.db`）、媒体索引（`media_path_index.db`）、头像缓存等。同步只替换和微信库同名的文件。
 
-微信里删掉的会话、消息、联系人，同步后在输出库里也会消失（朋友圈除外，见上表）。
+## 归档保留（默认开启）
+
+这是归档工具：微信里删掉的消息、清空的聊天、删除的会话，fork 都留着。做法是**输出的消息库仍然是微信库的精确副本**，被微信去掉的东西放进同目录下 fork 自己的文件 `<库名>_fork_archive.db`（例如 `message_11_fork_archive.db`）：
+
+- 同名的 `Msg_<md5>` 表（表结构和索引照抄），存微信已经没有的行；微信整张删掉的表整表存进来。
+- 一份该库 `Name2Id` 的副本，发送者照常能解析。
+- `fork_message_history`：微信原地改写的行（撤回会把消息改成同一 `local_id` 的系统提示）在改写前的版本，包括 `table_name`、`local_id`、`server_id`、`local_type`、`create_time`、原始内容列和 `changed_at`。聊天里显示的是微信当前的那一行，旧版本只在这张表里，不会被放回聊天表。
+- `fork_archive_log`：每次归档的记录。
+
+读接口不用改：`_iter_message_db_paths` 列出所有名字里带 `message` 的库，所以会话里归档的行和在线的行一起显示；消息 id 形如 `<库名>:<表>:<local_id>`，库名不同所以不会和在线的行冲突，引用和跳转照常可用。
+
+检测方式（只看变了的表）：
+
+- 删除：每次发布前比较每张聊天表的 `(行数, max(local_id))`，发布时的副本对比新的镜像（一次约 5 毫秒）。只有数字变了的表才对比行：`local_id` 自增且不复用，所以「新镜像里不大于旧 max 的行数」少于旧行数，就说明有行被删，只对这些表找出被删的行。
+- 整表删除：旧副本有、新镜像没有的聊天表。
+- 原地改写：镜像更新时记下被改写的页上原来和现在都有哪些行（b-tree 解析，页到表的映射有缓存），只比较这些行的 `local_type`、`message_content`、`compress_content`。候选会写进 `pending_edits.json`，发布成功后才清掉，所以发布失败或重启不会漏记。整库重建（首次、salt 变化）时没有页差异，那一次不记原地改写。
+
+会话：微信删掉的会话，如果它的聊天在输出库或归档里还有消息，`session.db` 里保留它的 `SessionTable` 行，摘要和预览前加「[已在微信中删除] 」，记在 `fork_retained_sessions`。会话列表不用改前端就能看到它。微信里这个会话再出现时，标记自动去掉。
+
+状态里的 `retention`：`enabled`、`archivedRows`、`archivedTables`、`droppedTables`、`historyRows`、`archiveFiles`、`retainedSessions`。
+
+`WECHAT_TOOL_STANDALONE_RETAIN=0` 关闭：输出库按微信当前数据，不再往归档里加东西，已有的归档文件原样留着（不想要就手动删）。联系人、头像等其他库始终以微信当前数据为准。
+
+## 搜索索引跟随同步
+
+`chat_search_index.db`（用户建过全文索引时）在每次同步写入后由后台线程增量更新，有 1 秒防抖：
+
+- 新消息按「库、表、`local_id` 范围」加进索引；
+- 移进归档的行，索引条目改指向归档库，仍然能搜到，点开能跳到；
+- 原地改写的行删掉旧条目、按新内容重建；
+- 行的构造和完整构建（`chat_search_index._build_worker`）一样，单字词频表同步加减。
+
+每个进程第一次运行时会补齐索引缺的部分（例如启动追赶、后端没开时到达的消息）。索引不存在就不管；存在但不可用（旧版本）时安排一次完整重建（每小时最多一次）；完整构建进行中时先排队，结束后再补，已有的行跳过。状态里的 `searchIndex` 有 `state`、`lastAppliedAt`、`lastAdded`/`lastRemoved`、`lastApplyMs`、`lastDelayMs`。
 
 ## 读接口在独立模式下的行为
 
@@ -56,6 +93,14 @@
 - `/api/chat/realtime/status` 返回同步状态；健康时 `available: true`，前端照常打开实时消息流。
 - `/api/chat/realtime/messages`（SSE）改为订阅同步事件：每次同步写入新消息后，按事件里的库、表和 `local_id` 范围读出新消息，以原来的 `message` 事件格式推给前端；会话有变化但没有推送新消息时推 `conversation_updated`，前端会刷新会话列表。启动追赶阶段的事件不推。每条流最长 5 分钟后结束，前端会自动重连；不设上限的话，开着的页面会让正在退出的后端一直等这条连接（uvicorn 退出前要等流式响应结束），同步锁也一直不放。
 - 朋友圈：`sns.db` 发布后通过 `SNS_REALTIME_AUTOSYNC.publish_external_event()` 推一条 `change`；`POST /api/sns/realtime/sync_latest` 改为立即跑一次同步。
+
+## 等待新消息（给 agent 用）
+
+同步者每次发布新消息后，在 `output/standalone_sync/<账号>/journal.db` 里追加一行（会话、库、表、`local_id` 范围），保留最近 20 万行。任何共用这个数据目录的后端都能读它，所以跟随者也能等新消息。
+
+- `GET /api/standalone-sync/messages/wait?usernames=a,b&cursor=&timeout=25&limit=100&include_official=false`：有新消息就立即返回，否则最多等 `timeout` 秒（上限 50）。返回 `messages`（`{username, message}`，message 和 `/api/chat/messages` 的条目一样）、`cursor`、`timedOut`、`cursorReset`。同步者进程里由进程内事件立刻唤醒，跟随者每 0.5 秒看一次日志。
+- 游标 `<epoch>:<seq>:<local_id>`：下一次从这里继续，日志里的每条记录要么返回、要么因为不是所选会话而跳过，所以前后两次调用之间不漏也不重。不带游标只返回调用之后到达的消息。日志重建（epoch 变了）时从当前开始并标 `cursorReset`。启动追赶的记录不算新消息。
+- agent 工具 `wechat_wait_for_messages`（`agent_api/tools/realtime.py`）：`chats` 接受名字、备注、微信号或 username，空表示任意会话（默认不含服务号）；输出格式和引用标记与 `wechat_get_messages` 一样，结尾给出游标。
 
 服务没有启动时（例如单元测试、脚本直接调用），上述函数保持上游原来的行为。
 
@@ -81,15 +126,17 @@ token, queue = STANDALONE_SYNC.events.subscribe_queue(loop, account="<账号>", 
 
 ## HTTP 接口
 
-- `GET /api/standalone-sync/status[?account=]`：每个账号的状态，包括 `state`、`healthy`、`lastRunAt`、`lastSuccessAt`、`lastError`/`lastErrorCode`、`lagSeconds`（线上库有变化但还没同步完的时长）、`databasesSynced`/`databasesTotal`、`keyPresent`/`keyValid`、上一轮的统计 `lastRun`。不返回密钥。
+- `GET /api/standalone-sync/status[?account=]`：每个账号的状态，包括 `state`、`healthy`、`lastRunAt`、`lastSuccessAt`、`lastError`/`lastErrorCode`、`lagSeconds`（线上库有变化但还没同步完的时长）、`databasesSynced`/`databasesTotal`、`keyPresent`/`keyValid`、上一轮的统计 `lastRun`、`retention`、`searchIndex`、`journal`。不返回密钥。
 - `POST /api/standalone-sync/run[?account=&full=1&wait=1]`：立即同步；`full=1` 整库重建镜像。
+- `GET /api/standalone-sync/messages/wait`：见「等待新消息」。
 
 ## 配置
 
 | 环境变量 | 默认 | 作用 |
 |---|---|---|
 | `WECHAT_TOOL_STANDALONE` | `1` | 独立模式总开关（`standalone.py`） |
-| `WECHAT_TOOL_STANDALONE_SYNC` | `1` | `0` 关闭同步；读接口仍走 sqlite，但会提示「实时同步已关闭」 |
+| `WECHAT_TOOL_STANDALONE_SYNC` | `1` | `0` 关闭同步：这个后端不同步、不写输出库，读接口仍走 sqlite，但会提示「实时同步已关闭」。开发时只读的后端用它 |
+| `WECHAT_TOOL_STANDALONE_RETAIN` | `1` | `0` 关闭归档保留，输出库按微信当前数据 |
 | `WECHAT_TOOL_STANDALONE_SYNC_POLL_SECONDS` | `30` | 有文件监听时的兜底检查间隔 |
 | `WECHAT_TOOL_STANDALONE_SYNC_POLL_FALLBACK_SECONDS` | `2` | 文件监听不可用时的轮询间隔 |
 
@@ -109,13 +156,16 @@ token, queue = STANDALONE_SYNC.events.subscribe_queue(loop, account="<账号>", 
 
 - 首次追赶（31 个库整库解密 + 发布）：约 26 秒。之后重启没有变化时几毫秒。
 - 一条新消息的增量（`message_11.db` 7 页 + `session.db` 2 页）：每轮 0.45–0.56 秒，其中读 IV 表和解密约 0.3–0.4 秒、发布约 0.15 秒。
-- 从微信写入到 `/api/chat/messages` 读到：约 1.2–1.4 秒（在 `db_storage` 的克隆上模拟写入测得，含文件监听的防抖）。
+- 从微信写入到 `/api/chat/messages` 读到：约 1.1–1.4 秒；到 `/api/chat/search` 搜得到：约 2.2–2.3 秒（索引写入 4–9 毫秒，其余是 1 秒防抖）。都在 `db_storage` 的克隆上模拟写入测得，含文件监听的防抖。
+- 一轮里有删除、原地改写、整表删除和会话删除时：约 0.5 秒（含归档）。
+- 索引补齐启动追赶的 48,375 条：6.4 秒（后台线程）。
 - 31 个库全部重新发布（clone + 搬运）：约 2.2 秒。
 - 空闲：FSEvents 监听 + 30 秒一次 stat 检查，后端进程 60 秒内 CPU 约 0.04 秒。
 
 ## 已知限制
 
-- 撤回、已读等「改已有行」的变化只体现为 `sessions` 事件，打开中的聊天窗口不会就地更新被撤回的那条消息，重新打开会话即可。
-- `chat_search_index.db` 不随同步更新，新消息要等重建索引后才能被全文搜索搜到（上游原有行为）。
+- 撤回、已读等「改已有行」的变化只体现为 `sessions` 事件，打开中的聊天窗口不会就地更新被撤回的那条消息，重新打开会话即可（改写前的版本在 `fork_message_history`）。
+- 一张聊天表被微信删掉后又重建（`local_id` 从 1 重新开始），再被删掉时，第二次的行和归档里第一次的行 `local_id` 冲突，冲突的行不会进归档。
+- 跟随者后端的 SSE 没有推送（数据是新的；`wechat_wait_for_messages` 走磁盘日志，不受影响）。
 - 朋友圈「全量同步」（`/api/sns/realtime/full_sync`）依赖闭源核心，独立模式下不可用。
 - 磁盘：镜像大小约等于线上库总大小；APFS 上输出库是镜像的 clone，未改动的块共享。

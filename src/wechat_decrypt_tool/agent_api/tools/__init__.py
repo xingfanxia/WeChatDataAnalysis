@@ -10,6 +10,7 @@ from . import (  # noqa: F401
     media,
     messages,
     moments,
+    realtime,
     records,
     search,
     sessions,

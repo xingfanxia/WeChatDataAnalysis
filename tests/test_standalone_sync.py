@@ -486,10 +486,10 @@ def test_failed_publish_is_retried_on_the_next_cycle(tmp_path, monkeypatch, stan
     live.new_messages(10, 1)
     real = account_module.publish_mirror
 
-    def busy_once(mirror, output):
+    def busy_once(mirror, output, **kwargs):
         if output.name == "message_0.db":
             raise OutputBusyError("held by a writer")
-        return real(mirror, output)
+        return real(mirror, output, **kwargs)
 
     monkeypatch.setattr(account_module, "publish_mirror", busy_once)
     sync.run_now()

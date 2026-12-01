@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from ..wechat_decrypt import PAGE_SIZE
+from .btree import chat_table_roots, leaf_rowids, table_pages
 from .sqlcipher import (
     IV_SIZE,
     EffectiveImage,
@@ -37,6 +38,9 @@ from .sqlcipher import (
 )
 
 _META_VERSION = 1
+# Above this many rewritten pages (a vacuum, a bulk import) in-place edit
+# tracking is skipped for that update; row retention does not depend on it.
+_TRACK_PAGE_LIMIT = 5000
 
 
 class SourceBusyError(RuntimeError):
@@ -148,6 +152,9 @@ class MirrorUpdate:
     wal_frames: int
     hmac_warnings: int
     elapsed_ms: float
+    # chat table -> rowids that sat on rewritten pages before and after this
+    # update (candidates for in-place edits). None when not tracked.
+    touched_rows: Optional[dict[str, list[int]]] = None
 
 
 def _atomic_write(path: Path, data: bytes) -> None:
@@ -168,6 +175,7 @@ class DatabaseMirror:
         self._meta_path = Path(mirror_dir) / f"{name}.json"
         self._tmp_dir = Path(tmp_dir)
         self._ivs: Optional[bytes] = None
+        self._owners: Optional[tuple[int, dict[int, str]]] = None  # (generation, page -> chat table)
         try:
             self._meta: dict[str, Any] = json.loads(self._meta_path.read_text(encoding="utf-8"))
         except Exception:
@@ -212,7 +220,20 @@ class DatabaseMirror:
         return self.is_valid() and self.synced_signature == source_signature(self.source)
 
     # -- update ----------------------------------------------------------
-    def update(self, keys: KeyCache, *, force_full: bool = False) -> MirrorUpdate:
+    def _page_owners(self) -> dict[int, str]:
+        cached = self._owners
+        if cached is not None and cached[0] == self.generation:
+            return cached[1]
+        with open(self.path, "rb") as stream:
+            data = mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ)
+            try:
+                owners = table_pages(data, chat_table_roots(self.path))
+            finally:
+                data.close()
+        self._owners = (self.generation, owners)
+        return owners
+
+    def update(self, keys: KeyCache, *, force_full: bool = False, track_rows: bool = False) -> MirrorUpdate:
         started = time.perf_counter()
         with capture_source(self.source, self._tmp_dir) as (main, wal, signature):
             image = EffectiveImage(main, wal, read_committed_wal(wal))
@@ -222,14 +243,19 @@ class DatabaseMirror:
             new_ivs = image.iv_table()
             old_ivs = self._load_ivs()
             rebuild = bool(force_full or not self.is_valid() or self._meta.get("salt") != salt_id)
+            touched_rows: Optional[dict[str, list[int]]] = None
             if rebuild:
                 hmac_warnings = self._rebuild(image, page_keys)
                 touched = image.page_count
+                self._owners = None
             else:
                 pages = changed_pages(old_ivs or b"", new_ivs)
                 if image.page_count != self.page_count and 1 not in pages:
                     pages.insert(0, 1)
-                hmac_warnings = self._patch(image, page_keys, pages) if pages else 0
+                track = track_rows and 0 < len(pages) <= _TRACK_PAGE_LIMIT
+                before = self._rows_on_pages(pages, None) if track else {}
+                plain_pages: Optional[dict[int, bytes]] = {} if track else None
+                hmac_warnings = self._patch(image, page_keys, pages, keep=plain_pages) if pages else 0
                 touched = len(pages)
             self._ivs = new_ivs
             _atomic_write(self._ivs_path, new_ivs)
@@ -244,6 +270,11 @@ class DatabaseMirror:
                 "updatedAt": int(time.time() * 1000),
             }
             _atomic_write(self._meta_path, json.dumps(self._meta).encode("utf-8"))
+            if not rebuild and track_rows and plain_pages is not None:
+                after = self._rows_on_pages(pages, plain_pages)
+                touched_rows = {
+                    table: sorted(ids & after[table]) for table, ids in before.items() if ids & after.get(table, set())
+                }
             return MirrorUpdate(
                 name=self.name,
                 changed=bool(rebuild or touched),
@@ -253,7 +284,24 @@ class DatabaseMirror:
                 wal_frames=image.snapshot.committed_frames,
                 hmac_warnings=hmac_warnings,
                 elapsed_ms=round((time.perf_counter() - started) * 1000.0, 1),
+                touched_rows=touched_rows,
             )
+
+    def _rows_on_pages(self, pages: list[int], plain_pages: Optional[dict[int, bytes]]) -> dict[str, set[int]]:
+        """chat table -> rowids on `pages`, read from the mirror (or from freshly decrypted pages)."""
+
+        owners = self._page_owners()
+        out: dict[str, set[int]] = {}
+        with open(self.path, "rb") as stream:
+            for pgno in pages:
+                table = owners.get(pgno)
+                if table is None:
+                    continue
+                page = plain_pages.get(pgno) if plain_pages is not None else None
+                if page is None:
+                    page = os.pread(stream.fileno(), PAGE_SIZE, (pgno - 1) * PAGE_SIZE)
+                out.setdefault(table, set()).update(leaf_rowids(page, pgno))
+        return out
 
     def _plain(self, image: EffectiveImage, keys: Any, pgno: int) -> tuple[bytes, bool]:
         plain, ok = decrypt_page(keys, image.page(pgno), pgno)
@@ -275,7 +323,7 @@ class DatabaseMirror:
         os.replace(tmp, self.path)
         return warnings
 
-    def _patch(self, image: EffectiveImage, keys: Any, pages: list[int]) -> int:
+    def _patch(self, image: EffectiveImage, keys: Any, pages: list[int], *, keep: Optional[dict[int, bytes]] = None) -> int:
         warnings = 0
         fd = os.open(self.path, os.O_RDWR)
         try:
@@ -283,6 +331,8 @@ class DatabaseMirror:
                 plain, ok = self._plain(image, keys, pgno)
                 warnings += 0 if ok else 1
                 os.pwrite(fd, plain, (pgno - 1) * PAGE_SIZE)
+                if keep is not None:
+                    keep[pgno] = plain
             os.ftruncate(fd, image.page_count * PAGE_SIZE)
             os.fsync(fd)
         finally:
