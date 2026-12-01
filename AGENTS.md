@@ -53,6 +53,8 @@ not rewrites.
   A dev frontend on another port is cross-origin: start the backend with
   `WECHAT_TOOL_UI_ORIGINS=http://localhost:<fe-port>,http://127.0.0.1:<fe-port>` or its requests get 403.
   No dev origin is allowed by default (other projects' dev servers also use port 3000).
+  Open the dev frontend on the same host name the backend URL uses (both `127.0.0.1`, or both
+  `localhost`): `localhost` → `127.0.0.1` is cross-site and is always rejected.
 - Checks: `uv run --no-sync pytest tests/<file>` for the area you changed;
   `cd frontend && npm test` for frontend logic. This is a self-use tool: run the
   focused check that covers the change, not the whole suite.
