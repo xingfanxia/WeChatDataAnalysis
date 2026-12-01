@@ -448,6 +448,12 @@
                         {{ hit.conversationName || hit.username }}
                       </span>
                       <span class="sidebar-result-time">{{ formatMessageFullTime(hit.createTime) }}</span>
+                      <span
+                        v-if="hit.localOnly || hit.localEdit"
+                        class="shrink-0 rounded border border-dashed px-1 text-[10px] leading-4"
+                        style="color: var(--app-text-muted); border-color: var(--app-border)"
+                        :title="hit.localOnly ? '在本应用中补录的消息，不来自微信' : '文字在本应用中改过，微信里仍是原文'"
+                      >{{ hit.localOnly ? '本地补录' : '已编辑' }}</span>
                     </div>
                     <button
                       v-if="hit.senderUsername"
@@ -990,17 +996,32 @@
         打开文件夹
       </button>
 
-      <template v-if="localMessageEditingEnabled && isLikelyTextMessage(contextMenu.message)">
+      <!-- Fork: local message edits (only this app's display; lib/chat/local-editing.js) -->
+      <template v-if="localMessageEditingEnabled && localEditMenu.visible">
         <div class="border-t border-gray-200"></div>
-        <button
-          class="chat-context-menu__item block w-full text-left px-3 py-2"
-          type="button"
-          @click="onEditMessageClick"
-        >
+        <div class="px-3 pt-2 pb-1 text-[11px] leading-none" style="color: var(--app-text-muted)">本地修改 · 仅本应用</div>
+        <button v-if="localEditMenu.canEdit" class="chat-context-menu__item block w-full text-left px-3 py-2" type="button" @click="onEditMessageClick">
           修改文字
+        </button>
+        <button v-if="localEditMenu.canNote" class="chat-context-menu__item block w-full text-left px-3 py-2" type="button" @click="onLocalEditMenuAction('note')">
+          {{ localEditMenu.noteLabel }}
+        </button>
+        <button v-if="localEditMenu.canAddAfter" class="chat-context-menu__item block w-full text-left px-3 py-2" type="button" @click="onLocalEditMenuAction('addAfter')">
+          在此后补录
+        </button>
+        <button v-if="localEditMenu.canHide" class="chat-context-menu__item block w-full text-left px-3 py-2" type="button" :disabled="localEditBusy" @click="onLocalEditMenuAction('hide')">
+          隐藏（仅本应用）
+        </button>
+        <button v-if="localEditMenu.canUndoLast" class="chat-context-menu__item block w-full text-left px-3 py-2" type="button" :disabled="localEditBusy" @click="onLocalEditMenuAction('undoLast')">
+          撤销上次修改
+        </button>
+        <button v-if="localEditMenu.canReset" class="chat-context-menu__item block w-full text-left px-3 py-2" type="button" :disabled="localEditBusy" @click="onLocalEditMenuAction('reset')">
+          {{ localEditMenu.resetLabel }}
         </button>
       </template>
     </div>
+
+    <LocalEditDialogs v-if="localMessageEditingEnabled" :state="state" />
 
     <!-- 导出弹窗 -->
     <ChatExportDialog v-if="exportModalOpen" :state="state" />
@@ -1010,6 +1031,7 @@
 import { computed, defineComponent, ref, watch } from 'vue'
 import ChatExportDialog from '~/components/chat/ChatExportDialog.vue'
 import ChatHistoryFloatingWindows from '~/components/chat/ChatHistoryFloatingWindows.vue'
+import LocalEditDialogs from '~/components/chat/LocalEditDialogs.vue'
 
 const PREVIEW_IMAGE_MIN_SCALE = 0.2
 const PREVIEW_IMAGE_MAX_SCALE = 8
@@ -1028,7 +1050,7 @@ const readMaybeRef = (value) => {
 
 export default defineComponent({
   name: 'ChatOverlays',
-  components: { ChatExportDialog, ChatHistoryFloatingWindows },
+  components: { ChatExportDialog, ChatHistoryFloatingWindows, LocalEditDialogs },
   props: {
     state: { type: Object, required: true }
   },

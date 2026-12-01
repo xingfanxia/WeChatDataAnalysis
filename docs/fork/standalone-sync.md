@@ -55,7 +55,7 @@
 
 - 同名的 `Msg_<md5>` 表（表结构和索引照抄），存微信已经没有的行；微信整张删掉的表整表存进来。
 - 一份该库 `Name2Id` 的副本，发送者照常能解析。
-- `fork_message_history`：微信原地改写的行（撤回会把消息改成同一 `local_id` 的系统提示）在改写前的版本，包括 `table_name`、`local_id`、`server_id`、`local_type`、`create_time`、原始内容列和 `changed_at`。聊天里显示的是微信当前的那一行，旧版本只在这张表里，不会被放回聊天表。
+- `fork_message_history`：微信原地改写的行（撤回会把消息改成同一 `local_id` 的系统提示）在改写前的版本：`table_name`、`local_id`、`changed_at`，加上聊天表除 `local_id` 外的全部列（内容、压缩标志 `WCDB_CT_*`、`source`、`packed_info_data` 等，旧归档文件第一次写入时自动补列）。聊天里显示的是微信当前的那一行，旧版本不会被放回聊天表；撤回提示的原文由读接口另外附上（`revokedOriginal`，见 [local-edits.md](local-edits.md)）。
 - `fork_archive_log`：每次归档的记录。
 
 读接口不用改：`_iter_message_db_paths` 列出所有名字里带 `message` 的库，所以会话里归档的行和在线的行一起显示；消息 id 形如 `<库名>:<表>:<local_id>`，库名不同所以不会和在线的行冲突，引用和跳转照常可用。
@@ -78,7 +78,7 @@
 
 - 新消息按「库、表、`local_id` 范围」加进索引；
 - 移进归档的行，索引条目改指向归档库，仍然能搜到，点开能跳到；
-- 原地改写的行删掉旧条目、按新内容重建；
+- 原地改写的行删掉旧条目、按新内容重建；改写成撤回提示的行，保留下来的原文另加一条索引（同一 `local_id`，原消息的 `local_type`），所以撤回的原文也搜得到。索引被完整重建后，下一轮跟随会把这些条目补回；
 - 行的构造和完整构建（`chat_search_index._build_worker`）一样，单字词频表同步加减。
 
 每个进程第一次运行时会补齐索引缺的部分（例如启动追赶、后端没开时到达的消息）。索引不存在就不管；存在但不可用（旧版本）时安排一次完整重建（每小时最多一次）；完整构建进行中时先排队，结束后再补，已有的行跳过。状态里的 `searchIndex` 有 `state`、`lastAppliedAt`、`lastAdded`/`lastRemoved`、`lastApplyMs`、`lastDelayMs`。
@@ -164,7 +164,7 @@ token, queue = STANDALONE_SYNC.events.subscribe_queue(loop, account="<账号>", 
 
 ## 已知限制
 
-- 撤回、已读等「改已有行」的变化只体现为 `sessions` 事件，打开中的聊天窗口不会就地更新被撤回的那条消息，重新打开会话即可（改写前的版本在 `fork_message_history`）。
+- 撤回、已读等「改已有行」的变化只体现为 `sessions` 事件，打开中的聊天窗口不会就地更新被撤回的那条消息，重新打开会话即可（重新打开后撤回提示下会显示保留的原文）。
 - 一张聊天表被微信删掉后又重建（`local_id` 从 1 重新开始），再被删掉时，第二次的行和归档里第一次的行 `local_id` 冲突，冲突的行不会进归档。
 - 跟随者后端的 SSE 没有推送（数据是新的；`wechat_wait_for_messages` 走磁盘日志，不受影响）。
 - 朋友圈「全量同步」（`/api/sns/realtime/full_sync`）依赖闭源核心，独立模式下不可用。

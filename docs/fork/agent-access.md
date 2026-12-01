@@ -139,6 +139,17 @@ stdio 模式在客户端启动的进程里直接读输出目录，不经过网�
 | `wechat_start_export` | 把会话导出成文本文件，后台进行（会写文件） |
 | `wechat_export_status` | 导出进度和生成的文件 |
 | `wechat_read_export_file` | 分段读取导出文件 |
+| `wechat_semantic_search` | 按意思找聊天片段（不记得原话时用），本地向量索引加关键词混合检索；索引没建时会说明（[semantic-search.md](semantic-search.md)） |
+| `wechat_wait_for_messages` | 等新消息：有新消息就返回，否则到超时返回空，可限定会话 |
+| `wechat_filter_contacts` | 按活跃度和资料筛联系人：多久没聊、从没聊过、消息数、有无备注、标签、添加来源等 |
+| `wechat_rank_contacts` | 一段时间内聊得最多的好友或群，并和上一段时间对比 |
+| `wechat_find_groups` | 群聊列表和筛选：我从没说过话的、沉默多久的、没人说话多久的 |
+| `wechat_group_speakers` | 一个群里谁发言最多，可列出从没发言的成员 |
+| `wechat_list_labels` | 联系人标签和添加来源，各有多少人 |
+| `wechat_contact_changes` | 联系人和群的变化：新增、消失、改名、标签变化、退出的群 |
+| `wechat_list_calls` | 语音和视频通话记录及汇总 |
+| `wechat_list_revokes` | 撤回记录：谁在哪个会话撤回过 |
+| `wechat_moments_interactions` | 谁给我的朋友圈点赞评论最多，或按时间列出互动 |
 
 每条消息都带出处标记 `[[msg:<会话 username>|<消息 id>]]`，应用里会变成能跳回原消息的链接。
 

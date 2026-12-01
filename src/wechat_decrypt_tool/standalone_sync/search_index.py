@@ -83,8 +83,10 @@ class SearchIndexFollower:
     def submit(self, account_dir: Path, changes: Iterable[IndexChange]) -> None:
         changes = list(changes)
         key = str(account_dir)
+        # After a full (re)build the revoked originals are gone from the index; any later pass restores them.
+        stale = not changes and key in self._reconciled and _revoked_marker_stale(get_chat_search_index_db_path(account_dir))
         with self._mu:
-            if key not in self._reconciled or changes:
+            if key not in self._reconciled or changes or stale:
                 now = time.monotonic()
                 self._first_at = self._first_at or now
                 self._last_at = now
@@ -148,14 +150,17 @@ class SearchIndexFollower:
                 logger.info("[standalone-sync] search index not usable; scheduled a full rebuild account=%s", account_dir.name)
             self._set_status(account_dir, state="rebuild_scheduled")
             return
-        if str(account_dir) not in self._reconciled:
+        first_pass = str(account_dir) not in self._reconciled
+        if first_pass:
             self._reconciled.add(str(account_dir))
             changes = self._reconcile_changes(account_dir, index_path) + changes
-        if not changes:
+        # Revoked originals: after a full (re)build the index has none of them; add what is missing.
+        revoked_sweep = first_pass or _revoked_marker_stale(index_path)
+        if not changes and not revoked_sweep:
             self._set_status(account_dir, state="following", lastError="")
             return
         started = time.time()
-        added, removed = self._write(account_dir, index_path, changes)
+        added, removed = self._write(account_dir, index_path, changes, revoked_sweep=revoked_sweep)
         done = time.time()
         oldest = min((c.published_at for c in changes), default=done)
         self._set_status(
@@ -212,8 +217,11 @@ class SearchIndexFollower:
                 mconn.close()
         return out
 
-    def _write(self, account_dir: Path, index_path: Path, changes: list[IndexChange]) -> tuple[int, int]:
-        hidden = _hidden_flags(account_dir, {c.username for c in changes})
+    def _write(
+        self, account_dir: Path, index_path: Path, changes: list[IndexChange], *, revoked_sweep: bool = False
+    ) -> tuple[int, int]:
+        sweep = _revoked_sweep_changes(account_dir) if revoked_sweep else []
+        hidden = _hidden_flags(account_dir, {c.username for c in changes + sweep})
         self_username = resolve_account_native_wxid(account_dir)
         conn = sqlite3.connect(str(index_path), timeout=30.0)
         added = removed = 0
@@ -224,37 +232,182 @@ class SearchIndexFollower:
                     stem = Path(change.old_db if change.kind == "move" else change.db).stem
                     removed += _remove(conn, change.username, stem, change.table, change.ids)
                 records = _records(account_dir, change, self_username, hidden.get(change.username, 0))
-                if not records:
-                    continue
-                present = _present(conn, change.username, Path(change.db).stem, change.table, [r[0] for r in records])
-                for local_id, rec in records:
-                    if local_id in present:
-                        continue
-                    conn.execute(
-                        "INSERT INTO message_fts(rowid, text, username, render_type, create_time, sort_seq, local_id, "
-                        "server_id, local_type, db_stem, table_name, sender_username, is_hidden, is_official, payload_json) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (next_rowid, *rec),
-                    )
-                    conn.execute(
-                        "INSERT INTO message_meta(rowid, text, username, render_type, create_time, sort_seq, local_id, "
-                        "server_id, local_type, db_stem, table_name, sender_username, is_hidden, is_official) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (next_rowid, *rec[:13]),
-                    )
-                    for token in _single_char_tokens(rec[0]):
-                        conn.execute(
-                            "INSERT INTO message_token_stats(token, doc_count) VALUES (?, 1) "
-                            "ON CONFLICT(token) DO UPDATE SET doc_count = doc_count + 1", (token,),
-                        )
-                    next_rowid += 1
-                    added += 1
+                if records:
+                    present = _present(conn, change.username, Path(change.db).stem, change.table, [r[0] for r in records])
+                    for local_id, rec in records:
+                        if local_id in present:
+                            continue
+                        _insert(conn, next_rowid, rec)
+                        next_rowid += 1
+                        added += 1
+                if change.kind in {"move", "reindex"} and change.ids:
+                    # A revoke rewrites the row in place; keep its retained original findable too.
+                    for rec in _revoked_records(account_dir, change, self_username, hidden.get(change.username, 0)):
+                        if not _original_present(conn, rec):
+                            _insert(conn, next_rowid, rec)
+                            next_rowid += 1
+                            added += 1
+            for change in sweep:
+                for rec in _revoked_records(account_dir, change, self_username, hidden.get(change.username, 0)):
+                    if not _original_present(conn, rec):
+                        _insert(conn, next_rowid, rec)
+                        next_rowid += 1
+                        added += 1
             conn.execute(
                 "INSERT INTO meta(key, value) VALUES ('incremental_at', ?) "
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (str(int(time.time())),),
             )
+            if revoked_sweep:
+                built = conn.execute("SELECT value FROM meta WHERE key = 'built_at'").fetchone()
+                conn.execute(
+                    f"INSERT INTO meta(key, value) VALUES ('{_REVOKED_MARKER}', ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (str(built[0]) if built else "",),
+                )
             conn.commit()
         finally:
             conn.close()
         return added, removed
+
+
+def _insert(conn: sqlite3.Connection, rowid: int, rec: tuple) -> None:
+    conn.execute(
+        "INSERT INTO message_fts(rowid, text, username, render_type, create_time, sort_seq, local_id, "
+        "server_id, local_type, db_stem, table_name, sender_username, is_hidden, is_official, payload_json) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (rowid, *rec),
+    )
+    conn.execute(
+        "INSERT INTO message_meta(rowid, text, username, render_type, create_time, sort_seq, local_id, "
+        "server_id, local_type, db_stem, table_name, sender_username, is_hidden, is_official) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (rowid, *rec[:13]),
+    )
+    for token in _single_char_tokens(rec[0]):
+        conn.execute(
+            "INSERT INTO message_token_stats(token, doc_count) VALUES (?, 1) "
+            "ON CONFLICT(token) DO UPDATE SET doc_count = doc_count + 1", (token,),
+        )
+
+
+# -- revoked originals ----------------------------------------------------------------
+# A revoke notice keeps the row's local_id, so the original is indexed as a second entry
+# for the same (db_stem, table_name, local_id) carrying the original's local_type and a
+# `forkRevokedOriginal` payload flag. Search hits re-read the row (the notice); the read
+# path attaches the original (`local_edits.revoked`), so the hit shows both.
+_REVOKED_MARKER = "fork_revoked_built_at"
+_NOTICE_TYPE = 10000
+
+
+def _revoked_marker_stale(index_path: Path) -> bool:
+    try:
+        conn = sqlite3.connect(index_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=10.0)
+    except sqlite3.Error:
+        return False
+    try:
+        meta = dict(conn.execute("SELECT key, value FROM meta WHERE key IN ('built_at', ?)", (_REVOKED_MARKER,)).fetchall())
+    except sqlite3.Error:
+        return False
+    finally:
+        conn.close()
+    built = str(meta.get("built_at") or "")
+    return bool(built) and built != str(meta.get(_REVOKED_MARKER) or "")
+
+
+def _revoked_sweep_changes(account_dir: Path) -> list[IndexChange]:
+    """Every (database, chat table) whose archive file retained versions of rewritten rows."""
+
+    from .archive import ARCHIVE_SUFFIX, HISTORY_TABLE
+
+    names = _known_usernames(account_dir)
+    out: list[IndexChange] = []
+    for archive in sorted(account_dir.glob(f"*{ARCHIVE_SUFFIX}.db")):
+        try:
+            conn = sqlite3.connect(archive.resolve().as_uri() + "?mode=ro", uri=True)
+        except sqlite3.Error:
+            continue
+        try:
+            if not conn.execute("SELECT 1 FROM sqlite_master WHERE name=?", (HISTORY_TABLE,)).fetchone():
+                continue
+            by_md5 = dict(names)
+            try:
+                for (name,) in conn.execute("SELECT user_name FROM Name2Id"):
+                    if name:
+                        by_md5.setdefault(hashlib.md5(str(name).encode()).hexdigest(), str(name))
+            except sqlite3.Error:
+                pass
+            grouped: dict[str, list[int]] = {}
+            for table, local_id in conn.execute(
+                f"SELECT DISTINCT table_name, local_id FROM {HISTORY_TABLE} WHERE local_type IS NOT ?", (_NOTICE_TYPE,)
+            ):
+                grouped.setdefault(str(table), []).append(int(local_id))
+        except sqlite3.Error:
+            continue
+        finally:
+            conn.close()
+        live_name = archive.name[: -len(f"{ARCHIVE_SUFFIX}.db")] + ".db"
+        for table, ids in grouped.items():
+            username = by_md5.get(table[4:].lower(), "")
+            if username:
+                out.append(IndexChange("reindex", live_name, table, username, ids=sorted(set(ids))))
+    return out
+
+
+def _original_present(conn: sqlite3.Connection, rec: tuple) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM message_meta WHERE username=? AND db_stem=? AND table_name=? AND local_id=? AND local_type=? LIMIT 1",
+        (rec[1], rec[9], rec[10], rec[5], rec[7]),
+    ).fetchone() is not None
+
+
+def _revoked_records(account_dir: Path, change: IndexChange, self_username: str, is_hidden: int) -> list[tuple]:
+    """Index rows for the retained originals of rows that are revoke notices now."""
+
+    from ..local_edits.revoked import history_rows
+    from ..local_edits.rows import base_stem, read_rows
+
+    if not change.ids:
+        return []
+    base = base_stem(Path(change.db).stem)
+    originals = history_rows(account_dir, base, change.table, change.ids)
+    if not originals:
+        return []
+    current = read_rows(account_dir, [(base, change.table.lower(), i) for i in originals])
+    out: list[tuple] = []
+    for local_id, row in originals.items():
+        now = current.get((base, change.table.lower(), local_id))
+        if now is None or now.local_type != _NOTICE_TYPE:
+            continue
+        db_path = now.db_path or (account_dir / change.db)
+        conn = sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)
+        try:
+            my_rowid, matched = resolve_account_self_rowid(conn, account_dir)
+            if my_rowid is None:
+                my_rowid, matched = resolve_account_self_rowid(conn, account_dir, candidates=(self_username,))
+        finally:
+            conn.close()
+        chat_row = row.as_chat_row()
+        chat_row["sender_username"] = row.sender_username
+        try:
+            hit = _row_to_search_hit(
+                chat_row, db_path=db_path, table_name=now.table, username=change.username, account_dir=account_dir,
+                is_group=change.username.endswith("@chatroom"), my_rowid=my_rowid, self_username=matched or self_username,
+            )
+        except Exception:
+            continue
+        haystack = "\n".join(
+            x for x in (str(hit.get(k) or "") for k in ("content", "title", "url", "quoteTitle", "quoteContent", "amount"))
+            if x.strip()
+        )
+        token_text = _to_char_token_text(haystack) if haystack.strip() else ""
+        if not token_text:
+            continue
+        payload = _hit_to_index_payload(hit, source="decrypted")
+        payload["forkRevokedOriginal"] = 1
+        out.append((
+            token_text, change.username, str(hit.get("renderType") or ""), int(hit.get("createTime") or 0),
+            int(hit.get("sortSeq") or 0), local_id, int(hit.get("serverId") or 0), int(hit.get("type") or 0),
+            db_path.stem, now.table, str(hit.get("senderUsername") or ""), int(is_hidden),
+            1 if change.username.startswith("gh_") else 0, _json_dumps_compact(payload),
+        ))
+    return out
 
 
 def _known_usernames(account_dir: Path) -> dict[str, str]:

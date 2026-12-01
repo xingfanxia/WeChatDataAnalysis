@@ -103,6 +103,7 @@ from ..sns_realtime_autosync import SNS_REALTIME_AUTOSYNC
 from ..sqlite_diagnostics import collect_sqlite_diagnostics, format_sqlite_diagnostics
 from ..source_fallback import build_source_fallback_meta
 from ..standalone_sync import STANDALONE_SYNC, sync_owns_reads
+from .. import local_edits as fork_local_edits  # fork: local-edit overlay + revoked originals
 from .chat_contacts import _load_enterprise_contact_info
 from ..wcdb_realtime import (
     WCDBRealtimeError,
@@ -5210,6 +5211,7 @@ def list_chat_sessions(
             }
         )
 
+    fork_local_edits.overlay_session_previews(account_dir, sessions)  # fork: previews follow local edits
     trace(
         "response:ready",
         sessionCount=len(sessions),
@@ -6495,6 +6497,7 @@ def list_chat_messages(
         scan_take = progressive_scan_offset + progressive_scan_limit
     else:
         scan_take = int(limit) + int(offset)
+        scan_take += fork_local_edits.extra_scan(account_dir, username)  # fork: hidden rows must not shorten pages
     if scan_take < 0:
         scan_take = 0
 
@@ -7251,6 +7254,9 @@ def list_chat_messages(
         return (cts, sseq, lid)
 
     merged.sort(key=sort_key, reverse=True)
+    merged = fork_local_edits.overlay_list(  # fork: local edits (hide/edit/note/add), see docs/fork/local-edits.md
+        account_dir, username, merged, take=int(scan_take), has_more=bool(has_more_any), progressive=progressive_filter
+    )
     next_scan_offset: Optional[int] = None
     next_filter_offset: Optional[int] = None
     if progressive_filter:
@@ -7276,6 +7282,7 @@ def list_chat_messages(
         page = merged[int(offset) : int(offset) + int(limit)]
     if want_asc:
         page = list(reversed(page))
+    page = fork_local_edits.finish_page(account_dir, username, page, base_url=base_url)  # fork: revoked originals
 
     trace(
         "page:sliced",
@@ -8354,6 +8361,14 @@ async def search_chat_messages(
         allow_native_enrichment=allow_native_enrichment,
     )
     if isinstance(response, dict):
+        try:  # fork: revoked originals and local edits in search hits
+            response = fork_local_edits.overlay_search(
+                _resolve_account_dir(account), response, q=q, username=username, sender=sender,
+                session_type=_normalize_session_type(session_type), start_time=start_time, end_time=end_time,
+                render_types=render_types, offset=int(offset), base_url=str(request.base_url).rstrip("/"),
+            )
+        except HTTPException:
+            pass
         if source_requested in {"auto", "realtime", "decrypted"}:
             response.setdefault("source", "decrypted_index")
             response.setdefault(
@@ -8402,6 +8417,16 @@ async def get_chat_messages_around(
         int(before),
         int(after),
     )
+
+    _fork_local_anchor = ""
+    if str(anchor_id or "").startswith("local:"):  # fork: a locally added message is anchored via its neighbour
+        _fork_dir = _resolve_account_dir(account)
+        try:
+            anchor_id, _fork_local_anchor = fork_local_edits.local_anchor(
+                _fork_dir, username, anchor_id, _iter_message_db_paths(_fork_dir)
+            )
+        except LookupError:
+            raise HTTPException(status_code=404, detail="Anchor message not found.")
 
     try:
         anchor_db_stem, anchor_table_name_in, anchor_local_id = _parse_message_anchor_local_id(anchor_id)
@@ -8586,6 +8611,11 @@ async def get_chat_messages_around(
             int(scanned),
         )
         raise HTTPException(status_code=404, detail="Anchor message not found.")
+
+    # fork: read past hidden rows (and a local anchor's slot) so the window keeps its requested size
+    _fork_requested = (before, after)
+    _fork_pad = fork_local_edits.extra_scan(account_dir, username) + (1 if _fork_local_anchor else 0)
+    before, after = before + _fork_pad, after + _fork_pad
 
     db_paths = _iter_message_db_paths(account_dir)
 
@@ -8952,6 +8982,11 @@ async def get_chat_messages_around(
         return (cts, sseq, stem2, lid)
 
     merged.sort(key=sort_key_global, reverse=False)
+    merged, anchor_id_canon = fork_local_edits.overlay_window(  # fork: local edits, see docs/fork/local-edits.md
+        account_dir, username, merged, anchor_id_canon, fetched_before=before, fetched_after=after,
+        local_anchor_id=_fork_local_anchor,
+    )
+    before, after = _fork_requested
 
     anchor_index_all = -1
     for i, m in enumerate(merged):
@@ -8982,6 +9017,7 @@ async def get_chat_messages_around(
     end = min(len(merged), int(anchor_index_all) + int(after) + 1)
     return_messages = merged[start:end]
     anchor_index = int(anchor_index_all) - start if 0 <= anchor_index_all < len(merged) else -1
+    return_messages = fork_local_edits.finish_page(account_dir, username, return_messages, base_url=base_url)
 
     # Postprocess only the returned window to keep it fast.
     sender_usernames_win = [str(m.get("senderUsername") or "").strip() for m in return_messages if str(m.get("senderUsername") or "").strip()]

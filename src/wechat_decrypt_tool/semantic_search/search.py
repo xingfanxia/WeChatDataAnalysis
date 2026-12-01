@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass, field
-from typing import Any, Iterable, Optional, Sequence
+from typing import Any, Callable, Iterable, Optional, Sequence
 
 import numpy as np
 
@@ -226,7 +226,11 @@ def render_results(
     *,
     max_lines: int = 8,
     line_chars: int = 160,
+    chunk_filter: Optional[Callable[[str, list[str], list[str]], tuple[list[str], list[str]]]] = None,
 ) -> list[dict[str, Any]]:
+    """`chunk_filter(username, msg_ids, lines)` may drop or rewrite lines (local edits); a chunk
+    left with no lines is not returned."""
+
     chunks = load_chunks(conn, [c.chunk_id for c in candidates])
     out: list[dict[str, Any]] = []
     for cand in candidates:
@@ -234,6 +238,10 @@ def render_results(
         if chunk is None:  # superseded between ranking and rendering
             continue
         lines, msg_ids = chunk["lines"], chunk["msgIds"]
+        if chunk_filter is not None:
+            msg_ids, lines = chunk_filter(chunk["username"], list(msg_ids), list(lines))
+            if not lines:
+                continue
         cite = pick_line(lines, msg_ids, query, cand.keyword_msg_ids)
         lo, hi = snippet_window(len(lines), cite, max_lines)
         matched = [m for m, r in (("semantic", cand.semantic_rank), ("keyword", cand.keyword_rank)) if r is not None]
@@ -244,7 +252,7 @@ def render_results(
                 "isGroup": chunk["username"].endswith("@chatroom"),
                 "firstTime": chunk["firstTime"],
                 "lastTime": chunk["lastTime"],
-                "messageCount": chunk["messageCount"],
+                "messageCount": len(lines) if chunk_filter is not None else chunk["messageCount"],
                 "firstMessageId": msg_ids[0] if msg_ids else "",
                 "lastMessageId": msg_ids[-1] if msg_ids else "",
                 "citationMessageId": msg_ids[cite] if msg_ids else "",

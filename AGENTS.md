@@ -36,11 +36,13 @@ Fork code lives in new modules so upstream merges stay small:
 | `src/wechat_decrypt_tool/ai/`, `routers/ai.py` | AI assistant backend |
 | `src/wechat_decrypt_tool/semantic_search/` | local embedding index and hybrid search |
 | `src/wechat_decrypt_tool/insights/` | contact/group activity index, triage queries, list snapshots |
+| `src/wechat_decrypt_tool/local_edits/`, `routers/local_edits.py` | revoked originals and the fork-only edit overlay (UI only, no agent tool may change it); never writes to WeChat (`docs/fork/local-edits.md`) |
 | `src/wechat_decrypt_tool/standalone_export/` | unsealed exports: fork-written export styles and HTML viewer script |
 | `src/wechat_decrypt_tool/safe_fetch.py` | the only way backend code may fetch a URL that came from message data or a query parameter |
 | `frontend/pages/ai.vue`, `frontend/components/ai/` | AI assistant UI |
 | `desktop/src/fork-standalone.cjs`, `desktop/electron-builder.fork.cjs` | desktop shell in standalone mode (own identity, no native core/updater) and its build config |
 | `tools/fork/` | service, LaunchAgent and desktop build scripts (`docs/fork/running.md`) |
+| `tools/fork/experiments/local-write/` | copy-only write-back experiment, run inside a sandbox that denies writes to WeChat's directories |
 | `docs/fork/` | fork documentation |
 
 Edits to upstream files should be minimal and local (a call into fork code),

@@ -1,5 +1,6 @@
 import { formatMessageFullTime, formatMessageTime } from '~/lib/chat/formatters'
 import { normalizeImageGroupMetadata } from '~/lib/chat/image-groups'
+import { normalizeLocalEditFields } from '~/lib/chat/local-editing'
 
 const normalizeMaybeUrl = (value) => (typeof value === 'string' ? value.trim() : '')
 
@@ -362,7 +363,9 @@ export const createMessageNormalizer = ({
       fromAvatar,
       isGroup: conversationIsGroup,
       avatar: msg.senderAvatar || msg.avatar || fallbackAvatar || null,
-      avatarColor: null
+      avatarColor: null,
+      // Fork: retained revoked original and local-edit overlay fields.
+      ...normalizeLocalEditFields(msg, apiBase)
     }
   }
 }

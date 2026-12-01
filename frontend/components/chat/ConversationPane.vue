@@ -39,12 +39,27 @@
             v-if="localMessageEditingEnabled"
             type="button"
             class="header-btn-icon"
-            title="添加消息"
-            aria-label="添加消息"
-            @click="openLocalMessageEditor"
+            title="补录消息（仅本应用，不会写入微信）"
+            aria-label="补录消息"
+            @click="openLocalAddDialog()"
           >
             <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
               <path d="M12 5v14M5 12h14" />
+            </svg>
+          </button>
+          <button
+            v-if="localMessageEditingEnabled"
+            type="button"
+            class="header-btn-icon"
+            :class="{ 'header-btn-icon-active': localEditsPanel.open }"
+            title="本地修改（仅本应用）"
+            aria-label="本地修改"
+            aria-haspopup="dialog"
+            @click="openLocalEditsPanel('chat')"
+          >
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 20h4L18.5 9.5a2.12 2.12 0 0 0-3-3L5 17v3Z" />
+              <path d="M13.5 6.5l3 3M14 20h6" />
             </svg>
           </button>
           <button

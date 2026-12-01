@@ -1,0 +1,29 @@
+;; Sandbox for the local write-back experiment (macOS sandbox-exec / SBPL).
+;;
+;; Everything is allowed except writes:
+;;   1. Explicit denies: WeChat's containers, the tencent group containers, the
+;;      installed app's data dir, the repo's output/ and a canary dir used by the
+;;      self-test to prove the profile is in effect.
+;;   2. Allow-list: any other write outside the experiment's scratch dirs,
+;;      /dev and the uv cache is denied too, so the set of paths this run can
+;;      write is bounded by the parameters below.
+;;
+;; Parameters (all absolute, symlink-free paths; run-sandboxed.sh fills them):
+;;   REPO_OUTPUT, APP_DATA, SCRATCH_DATA, SCRATCH_REPORTS, UV_CACHE, CANARY
+(version 1)
+(allow default)
+
+(deny file-write*
+    (regex #"^/Users/[^/]+/Library/Containers/com\.tencent\.xinWeChat")
+    (regex #"^/Users/[^/]+/Library/Group Containers/[^/]*[Tt]encent")
+    (subpath (param "APP_DATA"))
+    (subpath (param "REPO_OUTPUT"))
+    (subpath (param "CANARY")))
+
+(deny file-write*
+    (require-not
+        (require-any
+            (subpath (param "SCRATCH_DATA"))
+            (subpath (param "SCRATCH_REPORTS"))
+            (subpath (param "UV_CACHE"))
+            (subpath "/dev"))))

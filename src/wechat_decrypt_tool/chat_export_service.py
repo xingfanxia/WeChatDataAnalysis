@@ -74,6 +74,7 @@ from .chat_incremental_export import (
     prepare_folder_context,
 )
 from .logging_config import get_logger
+from . import local_edits as fork_local_edits  # fork: local-edit overlay in exports
 from .media_helpers import (
     MediaPathIndex,
     _convert_silk_to_browser_audio,
@@ -3643,6 +3644,8 @@ class ChatExportManager:
                         "mediaCopied": job.progress.media_copied,
                         "mediaMissing": job.progress.media_missing,
                     },
+                    # fork: messages shown with a local edit (they differ from WeChat), docs/fork/local-edits.md
+                    "localEdits": fork_local_edits.export_summary(account_dir, target_usernames, st, et),
                     "accountsAvailable": [] if privacy_mode else _list_decrypted_accounts(),
                 }
                 zf.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))
@@ -3732,10 +3735,12 @@ class ChatExportManager:
                 final_out = final_zip
             _safe_trace(trace, "zip_finalized", durationMs=_elapsed_ms(phase_started), finalZip=str(final_out))
 
+            _fork_local_summary = fork_local_edits.export_summary(account_dir, target_usernames, st, et)
             with self._lock:
                 job.status = "done"
                 job.zip_path = final_out if folder_context is None else None
                 job.finished_at = time.time()
+                job.warning = fork_local_edits.export_warning(job.warning, _fork_local_summary)  # fork
             _safe_trace(
                 trace,
                 "job_done",
@@ -4658,7 +4663,11 @@ def _iter_rows_for_conversation(
             for stream in streams:
                 stream.close()
 
-    return merged_rows()
+    # fork: local edits (hidden rows skipped, edits tagged, local additions merged in), docs/fork/local-edits.md
+    return fork_local_edits.export_rows(
+        account_dir, conv_username, merged_rows(), start_time=start_time, end_time=end_time,
+        local_types=local_types, row_factory=_Row,
+    )
 
 
 def _incremental_row_key(row: _Row) -> tuple[int, int, int, int, str, str]:
@@ -5257,7 +5266,7 @@ def _parse_message_for_export(
         except Exception:
             pass
 
-    return {
+    return fork_local_edits.annotate_export(row, {  # fork: local-edit markers
         "id": f"{row.db_stem}:{row.table_name}:{row.local_id}",
         "localId": row.local_id,
         "serverId": row.server_id,
@@ -5319,7 +5328,7 @@ def _parse_message_for_export(
         "locationLng": location_lng,
         "locationPoiname": location_poiname,
         "locationLabel": location_label,
-    }
+    })
 
 
 def _write_conversation_json(
@@ -5664,6 +5673,7 @@ def _write_conversation_excel(**kwargs: Any) -> int:
                 ).strip()
             if not content:
                 content = json.dumps(message, ensure_ascii=False, default=str, sort_keys=True)
+            content = fork_local_edits.export_marker_text(message, content)  # fork: local-edit markers
             rows.append(
                 [
                     str(index),
@@ -7674,6 +7684,7 @@ def _write_conversation_html(
                     if not content:
                         content = f"[{str(msg.get('type') or 'unknown')}] 消息"
                     tw.write(f'                  <div class="{esc_attr(bubble_unknown_cls + " " + bubble_dir_cls)}">{render_text_with_emojis(content)}</div>\n')
+                tw.write(fork_local_edits.export_marker_html(msg))  # fork: local-edit markers
 
                 tw.write("                </div>\n")
                 tw.write("              </div>\n")
@@ -7939,7 +7950,7 @@ def _format_message_line_txt(*, msg: dict[str, Any]) -> str:
         sender = f"{sender} [avatar={avatar_path}]"
 
     rt = str(msg.get("renderType") or "text")
-    content = str(msg.get("content") or "").strip()
+    content = fork_local_edits.export_marker_text(msg, str(msg.get("content") or "").strip())  # fork
     extra = ""
     if rt == "link":
         title = str(msg.get("title") or "").strip()

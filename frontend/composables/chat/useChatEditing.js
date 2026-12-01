@@ -1,6 +1,6 @@
 import { nextTick, ref, toRaw } from 'vue'
 import { showErrorAlert } from '~/composables/useErrorNotice'
-import { LOCAL_MESSAGE_EDITING_ENABLED } from '~/lib/chat/local-editing'
+import { useLocalEdits } from '~/composables/chat/useLocalEdits'
 
 const CONTEXT_MENU_MARGIN = 8
 
@@ -17,19 +17,25 @@ export const useChatEditing = ({
   api,
   selectedAccount,
   selectedContact,
-  locateMessageByServerId
+  locateMessageByServerId,
+  ...localEditDeps
 }) => {
   const contextMenu = ref(initialContextMenu())
   const contextMenuElement = ref(null)
-  // Placeholder until local editing exists; its entry points are hidden while
-  // LOCAL_MESSAGE_EDITING_ENABLED is false (see lib/chat/local-editing.js).
-  const openLocalMessageEditor = () => {
-    showErrorAlert('本地修改消息尚未实现')
-  }
 
   const closeContextMenu = () => {
     contextMenu.value = initialContextMenu()
   }
+
+  // Fork: local message edits (lib/chat/local-editing.js).
+  const localEdits = useLocalEdits({
+    ...localEditDeps,
+    api,
+    selectedAccount,
+    selectedContact,
+    contextMenu,
+    closeContextMenu
+  })
 
   const repositionContextMenu = () => {
     if (!process.client || !contextMenu.value.visible) return
@@ -219,10 +225,7 @@ export const useChatEditing = ({
   }
 
   const onEditMessageClick = () => {
-    const message = contextMenu.value.message
-    closeContextMenu()
-    if (!LOCAL_MESSAGE_EDITING_ENABLED || !isLikelyTextMessage(message)) return
-    openLocalMessageEditor()
+    localEdits.onLocalEditMenuAction('edit')
   }
 
   const onLocateQuotedMessageClick = async () => {
@@ -236,11 +239,10 @@ export const useChatEditing = ({
   }
 
   return {
+    ...localEdits,
     contextMenu,
     contextMenuElement,
     closeContextMenu,
-    localMessageEditingEnabled: LOCAL_MESSAGE_EDITING_ENABLED,
-    openLocalMessageEditor,
     openMediaContextMenu,
     isLikelyTextMessage,
     copyTextToClipboard,

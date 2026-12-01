@@ -16,6 +16,7 @@ from starlette.concurrency import run_in_threadpool
 
 from ..chat_helpers import _load_contact_rows, _pick_display_name, _resolve_account_dir
 from ..chat_search_index import get_chat_search_index_status
+from .. import local_edits
 from ..semantic_search import builder, models
 from ..semantic_search.auto_update import AUTO_UPDATER
 from ..semantic_search.search import (
@@ -278,7 +279,10 @@ async def semantic_query(
                 cand.semantic_rank, cand.score = rank, float(cand.semantic_score or 0.0)
             ranked = list(semantic)
 
-        results = await run_in_threadpool(render_results, conn, ranked[:k], query, max_lines=max(1, min(max_lines, 30)))
+        results = await run_in_threadpool(
+            render_results, conn, ranked[:k], query, max_lines=max(1, min(max_lines, 30)),
+            chunk_filter=local_edits.chunk_line_filter(account_dir),  # hidden / edited messages
+        )
     finally:
         conn.close()
 

@@ -116,8 +116,31 @@ def record_items_full(record_xml: str, limit: int = 200) -> list[dict[str, str]]
 
 
 def render_content(m: dict[str, Any]) -> str:
-    """Render a message's content by type (no time, sender or citation)."""
+    """Render a message's content by type (no time, sender or citation), with fork overlay markers."""
 
+    return _render_body(m) + _overlay_markers(m)
+
+
+def _overlay_markers(m: dict[str, Any]) -> str:
+    """Markers for fork-only state (docs/fork/local-edits.md), so an agent never takes it for WeChat's text."""
+
+    out = ""
+    original = m.get("revokedOriginal")
+    if isinstance(original, dict):
+        out += f" [revoked; original: {one_line(_render_body(original), 600)}]"
+    if m.get("localOnly"):
+        out += " [locally added]"
+    elif isinstance(m.get("localEdit"), dict):
+        out += " [locally edited]"
+    if isinstance(m.get("localHidden"), dict):
+        out += " [hidden locally]"
+    note = m.get("localNote")
+    if isinstance(note, dict) and str(note.get("text") or "").strip():
+        out += f" [local note: {one_line(note.get('text'), 300)}]"
+    return out
+
+
+def _render_body(m: dict[str, Any]) -> str:
     rt = str(m.get("renderType") or "text")
     content = str(m.get("content") or "")
     title = str(m.get("title") or "")
@@ -250,6 +273,8 @@ def compact_item(item: dict[str, Any], *, drop: Iterable[str] = ()) -> dict[str,
     for key, value in item.items():
         if key in skip or value in (None, "", [], {}):
             continue
+        if key == "localEdit" and isinstance(value, dict):  # tools see the overlaid text, not what it replaced
+            value = {k: v for k, v in value.items() if k != "originalContent"}
         if isinstance(value, str) and len(value) > 4000:
             value = value[:4000] + "…"
         out[key] = value

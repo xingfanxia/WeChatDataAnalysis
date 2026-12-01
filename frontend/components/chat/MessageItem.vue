@@ -15,13 +15,22 @@
       </div>
     </div>
 
-    <div v-if="message.renderType === 'system'" class="flex justify-center">
+    <div v-if="message.renderType === 'system'" class="flex flex-col items-center">
       <div class="message-time-divider px-2.5 py-0.5 text-xs">
         {{ message.content }}
       </div>
+      <RevokedOriginal v-if="message.revokedOriginal" :original="message.revokedOriginal" :state="state" />
     </div>
 
-    <div v-else class="flex items-center" :class="message.isSent ? 'justify-end' : 'justify-start'">
+    <div v-else-if="message.localHidden" class="flex justify-center" data-testid="local-hidden-placeholder">
+      <div class="message-time-divider local-hidden-placeholder px-2.5 py-0.5 text-xs">
+        已隐藏的消息（仅本应用）
+        <button type="button" class="local-hidden-placeholder__restore" :disabled="localEditBusy" @click="restoreLocalHidden(message)">恢复</button>
+      </div>
+    </div>
+
+    <template v-else>
+    <div class="flex items-center" :class="message.isSent ? 'justify-end' : 'justify-start'">
       <div class="flex items-start max-w-md" :class="message.isSent ? 'flex-row-reverse' : ''">
         <div
           class="relative"
@@ -61,7 +70,7 @@
 
         <div
           class="flex flex-col relative group"
-          :class="[message.isSent ? 'items-end' : 'items-start', { 'privacy-blur': privacyMode }]"
+          :class="[message.isSent ? 'items-end' : 'items-start', { 'privacy-blur': privacyMode, 'local-only-message': message.localOnly }]"
           @contextmenu="openMediaContextMenu($event, message, 'message')"
         >
           <div v-if="message.isGroup && !message.isSent && message.senderDisplayName" class="message-sender-name flex min-w-0 items-center gap-2 text-[11px] mb-1" :class="message.isSent ? 'text-right' : 'text-left'">
@@ -86,17 +95,25 @@
         </div>
       </div>
     </div>
+    <LocalEditMarkers
+      v-if="message.localOnly || message.localEdit || message.localNote || message.localConflict"
+      :message="message"
+      :state="state"
+    />
+    </template>
   </div>
 </template>
 
 <script>
 import { defineComponent, toRef } from 'vue'
 import ContactProfileCard from '~/components/chat/ContactProfileCard.vue'
+import LocalEditMarkers from '~/components/chat/LocalEditMarkers.vue'
 import MessageContent from '~/components/chat/MessageContent.vue'
+import RevokedOriginal from '~/components/chat/RevokedOriginal.vue'
 
 export default defineComponent({
   name: 'MessageItem',
-  components: { ContactProfileCard, MessageContent },
+  components: { ContactProfileCard, LocalEditMarkers, MessageContent, RevokedOriginal },
   props: {
     state: { type: Object, required: true },
     message: { type: Object, required: true }
@@ -146,5 +163,40 @@ html[data-theme='dark'] .chat-contact-card {
 
 .chat-contact-card :is(.text-gray-600, .text-gray-500, .text-gray-400) {
   color: var(--app-text-muted);
+}
+
+/* Fork: a locally added message ("本地补录") gets a dashed outline so it is
+ * never mistaken for a real WeChat message. */
+.local-only-message :deep(.msg-bubble) {
+  outline: 1.5px dashed rgba(87, 107, 149, 0.7);
+  outline-offset: 2px;
+}
+
+html[data-theme='dark'] .local-only-message :deep(.msg-bubble) {
+  outline-color: rgba(143, 168, 220, 0.75);
+}
+
+.local-hidden-placeholder {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.local-hidden-placeholder__restore {
+  border: 0;
+  background: transparent;
+  color: var(--app-accent);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.local-hidden-placeholder__restore:hover:not(:disabled) {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.local-hidden-placeholder__restore:disabled {
+  opacity: 0.5;
+  cursor: default;
 }
 </style>

@@ -34,9 +34,15 @@ from typing import Iterable, Optional
 from .btree import MSG_TABLE_RE
 
 ARCHIVE_SUFFIX = "_fork_archive"
+HISTORY_TABLE = "fork_message_history"
+# Every column of a WeChat 4.x chat table except local_id, so a retained old
+# version can be rendered like the row it was (compression flags and media
+# identifiers included). Columns a table lacks are stored as NULL.
 _HISTORY_COLUMNS = (
     "server_id", "local_type", "sort_seq", "real_sender_id", "create_time", "status",
     "message_content", "compress_content", "packed_info_data",
+    "upload_status", "download_status", "server_seq", "origin_source", "source",
+    "WCDB_CT_message_content", "WCDB_CT_source",
 )
 _CHUNK = 500
 
@@ -126,6 +132,20 @@ def _ensure_side_tables(conn: sqlite3.Connection) -> None:
     )
 
 
+def _ensure_history_table(conn: sqlite3.Connection) -> None:
+    """Create `fork_message_history`, or add columns an older archive file lacks."""
+
+    conn.execute(
+        f"CREATE TABLE IF NOT EXISTS {HISTORY_TABLE}(id INTEGER PRIMARY KEY, table_name TEXT NOT NULL, "
+        "local_id INTEGER NOT NULL, " + ", ".join(_q(c) for c in _HISTORY_COLUMNS) + ", changed_at INTEGER NOT NULL)"
+    )
+    have = {c.lower() for c in _columns(conn, "main", HISTORY_TABLE)}
+    for column in _HISTORY_COLUMNS:
+        if column.lower() not in have:
+            conn.execute(f"ALTER TABLE {HISTORY_TABLE} ADD COLUMN {_q(column)}")
+    conn.execute(f"CREATE INDEX IF NOT EXISTS fork_message_history_row ON {HISTORY_TABLE}(table_name, local_id)")
+
+
 def _shrunk(conn: sqlite3.Connection, table: str, before: tuple[int, int], after: tuple[int, int]) -> bool:
     """Did rows that existed before disappear? (local_id is AUTOINCREMENT, never reused)."""
 
@@ -213,19 +233,15 @@ def archive_changes(
                              (table, len(ids), now))
                 result.archived_rows[table] = ids
         if edited:
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS fork_message_history(id INTEGER PRIMARY KEY, table_name TEXT NOT NULL, "
-                "local_id INTEGER NOT NULL, " + ", ".join(_HISTORY_COLUMNS) + ", changed_at INTEGER NOT NULL)"
-            )
-            conn.execute("CREATE INDEX IF NOT EXISTS fork_message_history_row ON fork_message_history(table_name, local_id)")
+            _ensure_history_table(conn)
         for table, ids in edited.items():
-            have = set(_columns(conn, "old", table))
-            picks = ", ".join(f"o.{_q(c)}" if c in have else "NULL" for c in _HISTORY_COLUMNS)
+            have = {c.lower(): c for c in _columns(conn, "old", table)}
+            picks = ", ".join(f"o.{_q(have[c.lower()])}" if c.lower() in have else "NULL" for c in _HISTORY_COLUMNS)
             for chunk in _chunks(ids):
                 marks = ",".join("?" * len(chunk))
                 # A retried publish must not record the same old version twice.
                 conn.execute(
-                    f"INSERT INTO fork_message_history(table_name, local_id, {', '.join(_HISTORY_COLUMNS)}, changed_at) "
+                    f"INSERT INTO fork_message_history(table_name, local_id, {', '.join(_q(c) for c in _HISTORY_COLUMNS)}, changed_at) "
                     f"SELECT ?, o.local_id, {picks}, ? FROM old.{_q(table)} o WHERE o.local_id IN ({marks}) "
                     "AND NOT EXISTS (SELECT 1 FROM fork_message_history h WHERE h.table_name = ? AND h.local_id = o.local_id "
                     "AND h.local_type IS o.local_type AND h.message_content IS o.message_content "
@@ -286,6 +302,6 @@ def chat_has_rows(username: str, message_dbs: Iterable[Path]) -> bool:
 
 
 __all__ = [
-    "ARCHIVE_SUFFIX", "ArchiveResult", "archive_changes", "archive_name", "archive_totals",
+    "ARCHIVE_SUFFIX", "HISTORY_TABLE", "ArchiveResult", "archive_changes", "archive_name", "archive_totals",
     "chat_has_rows", "is_archive_name", "retention_enabled", "table_stats",
 ]

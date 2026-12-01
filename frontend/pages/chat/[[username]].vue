@@ -535,7 +535,18 @@ const editingState = useChatEditing({
   api,
   selectedAccount,
   selectedContact,
-  locateMessageByServerId
+  locateMessageByServerId,
+  // Fork: local message edits refresh the edited message in place.
+  apiBase,
+  allMessages,
+  messagesMeta,
+  normalizeMessage,
+  refreshSelectedMessages,
+  searchContext,
+  scrollToMessageId,
+  flashMessage,
+  exitSearchContext: searchState.exitSearchContext,
+  locateByAnchorId: searchState.locateByAnchorId
 })
 
 const {

@@ -68,6 +68,17 @@ Placeholders keep the useful fields: `[file: name, size]`, `[link: title — sou
 `wechat_get_message` shows one message in full, including every forwarded
 message inside a chat-history card.
 
+Markers for things that are not WeChat's current text:
+
+- `[system] … recalled a message [revoked; original: …]` — the sender revoked it;
+  the archive kept what it said before. Quote it as revoked, not as current.
+- `[locally edited]` — the owner changed the text in this app only; WeChat still
+  has the original. `[locally added]` — the owner typed this line into this app
+  (a note-to-self record), it was never sent through WeChat. `[local note: …]` —
+  the owner's annotation, not part of the conversation.
+- Messages the owner hid in this app are left out entirely.
+- Tools can read these but cannot create, change or undo them; that is UI-only.
+
 ## 4. Cite with message refs
 
 Every message line ends with a tag like `[[msg:<chat username>|<message id>]]`.
