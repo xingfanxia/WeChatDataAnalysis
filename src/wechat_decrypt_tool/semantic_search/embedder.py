@@ -61,6 +61,7 @@ class OnnxEmbedder:
         self.model_key = spec.key
         self.dim = spec.dim
         self.batch_size = max(1, int(batch_size))
+        self.threads = max(1, int(threads))
         self.max_length = int(max_length or spec.max_length)
 
         self.tokenizer = Tokenizer.from_file(str(Path(model_dir) / "tokenizer.json"))

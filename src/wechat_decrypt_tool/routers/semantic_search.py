@@ -1,7 +1,8 @@
 """Local semantic search over chat history (fork feature).
 
-Model download and index builds only start through these routes; nothing
-runs at startup. All computation is local.
+Model download and the first index build only start through these routes.
+At startup the router starts `auto_update`, which keeps an *existing* index
+current after syncs. All computation is local.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from starlette.concurrency import run_in_threadpool
 from ..chat_helpers import _load_contact_rows, _pick_display_name, _resolve_account_dir
 from ..chat_search_index import get_chat_search_index_status
 from ..semantic_search import builder, models
+from ..semantic_search.auto_update import AUTO_UPDATER
 from ..semantic_search.search import (
     SearchUnavailable,
     keyword_candidates,
@@ -27,6 +29,17 @@ from ..semantic_search.search import (
 from ..semantic_search.store import IndexStore
 
 router = APIRouter()
+
+
+# Router event handlers are merged into the app by `app.include_router`.
+@router.on_event("startup")
+def _start_auto_update() -> None:
+    AUTO_UPDATER.start()
+
+
+@router.on_event("shutdown")
+def _stop_auto_update() -> None:
+    AUTO_UPDATER.stop()
 
 _PREFIX = "/api/semantic-search"
 
@@ -46,8 +59,10 @@ def _index_status(account_dir: Path) -> dict[str, Any]:
     conn = store.connect_reader()
     try:
         meta = store.get_meta(conn)
-        chats = int(conn.execute("SELECT count(*) FROM chat").fetchone()[0])
-        live = int(conn.execute("SELECT count(*) FROM chunk WHERE live = 1").fetchone()[0])
+        chats = live = 0
+        if meta:  # empty while a first build is still creating the schema
+            chats = int(conn.execute("SELECT count(*) FROM chat").fetchone()[0])
+            live = int(conn.execute("SELECT count(*) FROM chunk WHERE live = 1").fetchone()[0])
     finally:
         conn.close()
     gen = int(meta.get("current_gen") or 0)
@@ -77,6 +92,7 @@ def semantic_status(account: Optional[str] = None):
         "model": models.model_status(),
         "index": _index_status(account_dir),
         "build": builder.build_state(account_dir),
+        "autoUpdate": AUTO_UPDATER.status(account_dir.name),
         "keywordIndexReady": bool(keyword.get("ready")),
     }
 
@@ -210,24 +226,33 @@ async def semantic_query(
 
     timings: dict[str, float] = {}
     t0 = time.perf_counter()
-    embedder = await run_in_threadpool(models.query_embedder)
+
+    def _semantic() -> tuple[Any, Any, list]:
+        # Index first: a missing index must not load the ~1 GB model.
+        conn, index = open_index(IndexStore(account_dir), models.DEFAULT_MODEL.key)
+        try:
+            with models.use_embedder() as embedder:
+                found = semantic_candidates(
+                    conn,
+                    index,
+                    embedder,
+                    query,
+                    limit=max(50, 3 * k),
+                    usernames=chats or None,
+                    start_time=start_time,
+                    end_time=end_time,
+                    sender=sender,
+                )
+        except BaseException:
+            conn.close()
+            raise
+        return conn, index, found
+
     try:
-        conn, index = await run_in_threadpool(open_index, IndexStore(account_dir), embedder.model_key)
+        conn, index, semantic = await run_in_threadpool(_semantic)
     except SearchUnavailable as exc:
         raise _unavailable(exc) from exc
     try:
-        semantic = await run_in_threadpool(
-            semantic_candidates,
-            conn,
-            index,
-            embedder,
-            query,
-            limit=max(50, 3 * k),
-            usernames=chats or None,
-            start_time=start_time,
-            end_time=end_time,
-            sender=sender,
-        )
         timings["semanticMs"] = round((time.perf_counter() - t0) * 1000, 1)
 
         keyword_info: dict[str, Any] = {"used": False}

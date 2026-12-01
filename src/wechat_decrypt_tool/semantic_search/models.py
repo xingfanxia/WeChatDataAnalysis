@@ -1,23 +1,33 @@
-"""Embedding model files: explicit download and loading.
+"""Embedding model files: explicit download, loading and idle unload.
 
 Nothing is downloaded at startup; `start_model_download()` is the only path
 that touches the network, and it fetches public weights only (no token is
 sent). The download host follows the app's voice-model download-source
 setting (official Hugging Face or hf-mirror).
+
+A loaded model costs about 1 GB of memory. It runs in a worker process
+(`embed_worker.py`), is held through `use_embedder()` leases and is unloaded
+(worker terminated, memory returned to the OS) after `idle_unload_seconds()`
+without a query or user-started build; the next use reloads it. Automatic background
+updates lease it with `touch=False`: they never extend the idle window, and a
+model they had to load is dropped as soon as they finish.
 """
 
 from __future__ import annotations
 
+import gc
 import os
 import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 from ..app_paths import get_output_dir
 from ..logging_config import get_logger
 from ..runtime_settings import read_voice_model_download_source
-from .embedder import ModelSpec, OnnxEmbedder
+from .embed_worker import ProcessEmbedder
+from .embedder import ModelSpec
 
 logger = get_logger(__name__)
 
@@ -39,12 +49,18 @@ DEFAULT_MODEL = ModelSpec(
 
 MODELS_DIRNAME = "semantic_models"
 ENV_THREADS = "WECHAT_TOOL_SEMANTIC_THREADS"
+ENV_IDLE_UNLOAD = "WECHAT_TOOL_SEMANTIC_IDLE_UNLOAD_SECONDS"
+DEFAULT_IDLE_UNLOAD_SECONDS = 600
 
 _LOCK = threading.Lock()
 _DOWNLOAD: dict[str, Any] = {"status": "idle"}
 # One loaded model per (model, threads); the build and queries share it.
-_EMBEDDERS: dict[tuple[str, int], OnnxEmbedder] = {}
 _EMBEDDER_LOCK = threading.Lock()
+_EMBEDDERS: dict[tuple[str, int], ProcessEmbedder] = {}
+_LAST_USED: dict[tuple[str, int], float] = {}
+_LEASES: dict[tuple[str, int], int] = {}
+_REAPER: Optional[threading.Thread] = None
+_clock = time.monotonic  # replaced in tests
 
 
 def default_threads() -> int:
@@ -53,6 +69,14 @@ def default_threads() -> int:
     except ValueError:
         value = 4
     return max(1, min(value, os.cpu_count() or 4))
+
+
+def idle_unload_seconds() -> float:
+    try:
+        value = float(os.environ.get(ENV_IDLE_UNLOAD, "") or DEFAULT_IDLE_UNLOAD_SECONDS)
+    except ValueError:
+        value = DEFAULT_IDLE_UNLOAD_SECONDS
+    return max(5.0, value)
 
 
 def model_dir(spec: ModelSpec = DEFAULT_MODEL) -> Path:
@@ -86,6 +110,7 @@ def model_status(spec: ModelSpec = DEFAULT_MODEL) -> dict[str, Any]:
         "sizeBytes": _dir_bytes(model_dir(spec)),
         "downloadSource": read_voice_model_download_source(),
         "download": download,
+        **loaded_status(spec),
     }
 
 
@@ -138,8 +163,18 @@ def start_model_download(spec: ModelSpec = DEFAULT_MODEL) -> dict[str, Any]:
     return model_status(spec)
 
 
-def load_embedder(spec: ModelSpec = DEFAULT_MODEL, *, threads: Optional[int] = None) -> OnnxEmbedder:
-    """Loaded embedder, cached per (model, threads); thread-safe to share."""
+def _load(spec: ModelSpec, threads: int) -> ProcessEmbedder:
+    return ProcessEmbedder(model_dir(spec), spec, threads=threads)
+
+
+@contextmanager
+def use_embedder(
+    spec: ModelSpec = DEFAULT_MODEL, *, threads: Optional[int] = None, touch: bool = True
+) -> Iterator[ProcessEmbedder]:
+    """Lease the shared embedder for (model, threads), loading it if needed.
+
+    `touch=False` (automatic updates) does not count as use for idle unload.
+    """
 
     if not is_downloaded(spec):
         raise FileNotFoundError("Semantic search model is not downloaded.")
@@ -147,12 +182,79 @@ def load_embedder(spec: ModelSpec = DEFAULT_MODEL, *, threads: Optional[int] = N
     with _EMBEDDER_LOCK:
         embedder = _EMBEDDERS.get(key)
         if embedder is None:
-            embedder = OnnxEmbedder(model_dir(spec), spec, threads=key[1])
+            embedder = _load(spec, key[1])
             _EMBEDDERS[key] = embedder
-        return embedder
+            _LAST_USED[key] = float("-inf")
+            logger.info("[semantic-search] model loaded key=%s threads=%s", key[0], key[1])
+        _LEASES[key] = _LEASES.get(key, 0) + 1
+        if touch:
+            _LAST_USED[key] = _clock()
+    _ensure_reaper()
+    try:
+        yield embedder
+    finally:
+        with _EMBEDDER_LOCK:
+            _LEASES[key] = max(0, _LEASES.get(key, 1) - 1)
+            if touch:
+                _LAST_USED[key] = _clock()
+        if not touch:
+            unload_idle()
 
 
-def query_embedder(spec: ModelSpec = DEFAULT_MODEL) -> OnnxEmbedder:
-    """Embedder for queries: reuses whatever the default build loaded."""
+def unload_idle(now: Optional[float] = None) -> list[tuple[str, int]]:
+    """Drop loaded models that are not leased and idle for the configured time."""
 
-    return load_embedder(spec)
+    now = _clock() if now is None else now
+    limit = idle_unload_seconds()
+    dropped: list[tuple[str, int]] = []
+    closing = []
+    with _EMBEDDER_LOCK:
+        for key in list(_EMBEDDERS):
+            if _LEASES.get(key, 0) == 0 and now - _LAST_USED.get(key, float("-inf")) >= limit:
+                closing.append(_EMBEDDERS.pop(key))
+                _LAST_USED.pop(key, None)
+                _LEASES.pop(key, None)
+                dropped.append(key)
+    for embedder in closing:
+        close = getattr(embedder, "close", None)
+        if close is not None:
+            close()  # terminates the worker: its memory goes back to the OS
+    if dropped:
+        from .store import drop_published_cache
+
+        drop_published_cache()  # also releases the memory-mapped vector pages
+        gc.collect()
+        logger.info("[semantic-search] model unloaded after idle keys=%s", [k[0] for k in dropped])
+    return dropped
+
+
+def loaded_status(spec: ModelSpec = DEFAULT_MODEL) -> dict[str, Any]:
+    now = _clock()
+    with _EMBEDDER_LOCK:
+        keys = [k for k in _EMBEDDERS if k[0] == spec.key]
+        last = max((_LAST_USED.get(k, float("-inf")) for k in keys), default=float("-inf"))
+        in_use = sum(_LEASES.get(k, 0) for k in keys)
+    return {
+        "loaded": bool(keys),
+        "inUse": in_use,
+        "idleSeconds": round(now - last, 1) if keys and last != float("-inf") else None,
+        "idleUnloadSeconds": idle_unload_seconds(),
+    }
+
+
+def _ensure_reaper() -> None:
+    global _REAPER
+    with _EMBEDDER_LOCK:
+        if _REAPER is not None and _REAPER.is_alive():
+            return
+        _REAPER = threading.Thread(target=_reaper_loop, daemon=True, name="semantic-model-reaper")
+        _REAPER.start()
+
+
+def _reaper_loop() -> None:
+    while True:
+        time.sleep(max(1.0, min(60.0, idle_unload_seconds() / 4)))
+        try:
+            unload_idle()
+        except Exception:
+            logger.exception("[semantic-search] idle unload failed")

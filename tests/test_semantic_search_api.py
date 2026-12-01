@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 
 import pytest
 from fastapi import FastAPI
@@ -27,7 +28,11 @@ def app(tmp_path, monkeypatch):
     store_mod._CACHE.clear()
     monkeypatch.setattr(route, "_resolve_account_dir", lambda account: tmp_path)
     monkeypatch.setattr(models, "is_downloaded", lambda spec=None: True)
-    monkeypatch.setattr(models, "query_embedder", lambda spec=None: FakeEmbedder())
+    monkeypatch.setattr(models, "_load", lambda spec, threads: FakeEmbedder())
+    monkeypatch.setattr(models, "DEFAULT_MODEL", dataclasses.replace(models.DEFAULT_MODEL, key=FakeEmbedder.model_key))
+    monkeypatch.setattr(models, "_EMBEDDERS", {})
+    monkeypatch.setattr(models, "_LAST_USED", {})
+    monkeypatch.setattr(models, "_LEASES", {})
     monkeypatch.setattr(route, "get_chat_search_index_status", lambda account_dir, **kw: {"index": {"ready": False}})
     monkeypatch.setattr(route, "_load_contact_rows", lambda path, names: {u: {"remark": f"Name-{u}"} for u in names})
     application = FastAPI()
@@ -108,3 +113,15 @@ def test_agent_tool_explains_missing_index(app):
     result = asyncio.run(call_tool("wechat_semantic_search", {"query": "搬家"}, context))
     assert result.is_error
     assert "not been built" in result.text and "POST /api/semantic-search/build" in result.text
+
+
+def test_status_and_query_while_a_first_build_is_creating_the_schema(app, tmp_path):
+    import sqlite3
+
+    TestClient(app).delete("/api/semantic-search/index")
+    (tmp_path / "semantic_index").mkdir()
+    sqlite3.connect(tmp_path / "semantic_index" / "index.sqlite").close()  # file exists, no tables yet
+    body = get(app, "/api/semantic-search/status").json()
+    assert body["index"]["exists"] is True and body["index"]["ready"] is False and body["index"]["chatsIndexed"] == 0
+    resp = get(app, "/api/semantic-search/query", q="搬家")
+    assert resp.status_code == 409 and resp.json()["detail"]["code"] == "index_missing"

@@ -27,7 +27,7 @@ import numpy as np
 from ..logging_config import get_logger
 from .chunking import ChatMessage, ChunkingConfig, chunk_messages
 from .embedder import Embedder
-from .store import ChunkRecord, IndexStore
+from .store import SCHEMA_VERSION, ChunkRecord, IndexStore
 
 logger = get_logger(__name__)
 
@@ -50,6 +50,8 @@ class BuildOptions:
     embed_batch: int = 256
     # Sleep between batches so other work on the machine gets the CPU.
     pause_seconds: float = 0.05
+    # Started by auto_update (not the user): does not keep the model loaded.
+    auto: bool = False
 
     @property
     def partial(self) -> bool:
@@ -59,6 +61,25 @@ class BuildOptions:
 def config_fingerprint(config: ChunkingConfig) -> str:
     raw = json.dumps(dataclasses.asdict(config), sort_keys=True)
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def index_compatible(account_dir: Path, model_key: str, chunking: ChunkingConfig = ChunkingConfig()) -> bool:
+    """A published index an incremental build can extend without re-embedding everything."""
+
+    store = IndexStore(account_dir)
+    if not store.exists():
+        return False
+    conn = store.connect_reader()
+    try:
+        meta = IndexStore.get_meta(conn)
+    finally:
+        conn.close()
+    return (
+        int(meta.get("current_gen") or 0) > 0
+        and meta.get("schema_version") == str(SCHEMA_VERSION)
+        and meta.get("model_key") == model_key
+        and meta.get("config") == config_fingerprint(chunking)
+    )
 
 
 def _records(username: str, messages: Sequence[ChatMessage], config: ChunkingConfig) -> list[ChunkRecord]:
@@ -255,14 +276,56 @@ def _update(key: str, values: dict[str, Any]) -> None:
 
 
 def _worker(account_dir: Path, options: BuildOptions, cancel: threading.Event) -> None:
+    key = _key(account_dir)
+    store = IndexStore(account_dir)
+    try:
+        with store.build_lock() as acquired:
+            if not acquired:
+                _update(key, {"status": "busy", "error": "Another backend is building this index.", "finishedAt": int(time.time())})
+                return
+            _build_with_model(account_dir, options, cancel, key, store)
+    except Exception as exc:
+        logger.exception("[semantic-search] index build failed")
+        _update(key, {"status": "error", "error": f"{type(exc).__name__}: {exc}", "finishedAt": int(time.time())})
+
+
+class _LazyEmbedder:
+    """Leases the model on the first chunk that needs embedding.
+
+    An incremental update that finds nothing new never loads the ~1 GB model.
+    """
+
+    def __init__(self, options: BuildOptions):
+        from . import models
+
+        self._models, self._options = models, options
+        self.model_key, self.dim = models.DEFAULT_MODEL.key, models.DEFAULT_MODEL.dim
+        self.threads = int(options.threads or models.default_threads())
+        self._lease = None
+        self._embedder = None
+
+    def embed(self, texts: Sequence[str], *, is_query: bool = False) -> np.ndarray:
+        if self._embedder is None:
+            self._lease = self._models.use_embedder(threads=self.threads, touch=not self._options.auto)
+            self._embedder = self._lease.__enter__()
+        return self._embedder.embed(texts, is_query=is_query)
+
+    def release(self) -> None:
+        if self._lease is not None:
+            lease, self._lease, self._embedder = self._lease, None, None
+            lease.__exit__(None, None, None)
+
+
+def _build_with_model(account_dir: Path, options: BuildOptions, cancel: threading.Event, key: str, store: IndexStore) -> None:
     from . import models
     from .source import AccountSource, list_index_chats
 
-    key = _key(account_dir)
+    if not models.is_downloaded():
+        raise FileNotFoundError("Semantic search model is not downloaded.")
+    embedder = _LazyEmbedder(options)
     source = None
     try:
-        embedder = models.load_embedder(threads=options.threads)
-        _update(key, {"phase": "listing", "threads": embedder.session.get_session_options().intra_op_num_threads})
+        _update(key, {"phase": "listing", "threads": embedder.threads})
         if options.only_usernames:
             chats = list(dict.fromkeys(options.only_usernames))
         else:
@@ -271,7 +334,7 @@ def _worker(account_dir: Path, options: BuildOptions, cancel: threading.Event) -
             chats = chats[: int(options.max_chats)]
         source = AccountSource(account_dir)
         stats = run_build(
-            IndexStore(account_dir),
+            store,
             source,
             chats,
             embedder,
@@ -280,10 +343,8 @@ def _worker(account_dir: Path, options: BuildOptions, cancel: threading.Event) -
             progress=lambda values: _update(key, values),
         )
         status = "cancelled" if stats.get("phase") == "cancelled" else "ready"
-        _update(key, {"status": status, "finishedAt": int(time.time())})
-    except Exception as exc:
-        logger.exception("[semantic-search] index build failed")
-        _update(key, {"status": "error", "error": f"{type(exc).__name__}: {exc}", "finishedAt": int(time.time())})
+        _update(key, {"status": status, "finishedAt": int(time.time()), "modelLoaded": embedder._embedder is not None})
     finally:
+        embedder.release()
         if source is not None:
             source.close()

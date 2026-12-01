@@ -21,11 +21,17 @@ import shutil
 import sqlite3
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Optional, Sequence
+from typing import Any, Iterable, Iterator, Optional, Sequence
 
 import numpy as np
+
+try:
+    import fcntl
+except ImportError:  # Windows: no cross-process build lock
+    fcntl = None  # type: ignore[assignment]
 
 SCHEMA_VERSION = 1
 INDEX_DIRNAME = "semantic_index"
@@ -88,6 +94,25 @@ class IndexStore:
     def exists(self) -> bool:
         return self.db_path.exists()
 
+    @contextmanager
+    def build_lock(self) -> Iterator[bool]:
+        """Yield whether this process may build: one builder per index across backends."""
+
+        if fcntl is None:
+            yield True
+            return
+        self.dir.mkdir(parents=True, exist_ok=True)
+        fd = os.open(str(self.dir / "build.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                yield False
+                return
+            yield True
+        finally:
+            os.close(fd)  # releases the lock
+
     def connect_reader(self) -> sqlite3.Connection:
         """Connection for queries/status: no schema changes (the builder owns those)."""
 
@@ -138,7 +163,14 @@ class IndexStore:
 
     @staticmethod
     def get_meta(conn: sqlite3.Connection) -> dict[str, str]:
-        return {str(k): str(v) for k, v in conn.execute("SELECT key, value FROM meta")}
+        """Meta values; empty while a first build is still creating the schema."""
+
+        try:
+            return {str(k): str(v) for k, v in conn.execute("SELECT key, value FROM meta")}
+        except sqlite3.OperationalError as exc:
+            if "no such table" in str(exc):
+                return {}
+            raise
 
     @staticmethod
     def set_meta(conn: sqlite3.Connection, **values: Any) -> None:
@@ -371,6 +403,11 @@ class PublishedIndex:
 
 _CACHE_LOCK = threading.Lock()
 _CACHE: dict[str, PublishedIndex] = {}
+
+
+def drop_published_cache() -> None:
+    with _CACHE_LOCK:
+        _CACHE.clear()
 
 
 def load_published(store: IndexStore, conn: sqlite3.Connection) -> Optional[PublishedIndex]:

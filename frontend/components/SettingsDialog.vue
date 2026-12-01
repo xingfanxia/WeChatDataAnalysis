@@ -497,6 +497,11 @@
             </div>
           </section>
 
+          <section ref="semanticSectionRef">
+            <div class="mb-2.5 text-[12px] font-bold tracking-widest text-[var(--app-text-muted)]">语义搜索</div>
+            <SemanticSearchSettings />
+          </section>
+
           <section ref="keysSectionRef">
             <div class="mb-2.5 flex items-center justify-between gap-3">
               <div class="text-[12px] font-bold text-[#999] tracking-widest">数据库与密钥</div>
@@ -663,6 +668,7 @@ const settingNavItems = [
   { key: 'ai', label: 'AI 助手', hint: '打开助手页' },
   { key: 'agent', label: '接口与 MCP', hint: 'MCP 地址 / 访问令牌' },
   { key: 'voice', label: '语音转文字', hint: 'CPU / NVIDIA GPU' },
+  { key: 'semantic', label: '语义搜索', hint: '本地模型 / 索引' },
   { key: 'keys', label: '数据库与密钥', hint: '密钥查看 / 复制' },
   { key: 'startup', label: '启动偏好', hint: '默认页面' },
   { key: 'media', label: '聊天与媒体', hint: '原图获取' },
@@ -682,6 +688,7 @@ const contentScrollRef = ref(null)
 const desktopSectionRef = ref(null)
 const desktopLogFileRef = ref(null)
 const voiceSectionRef = ref(null)
+const semanticSectionRef = ref(null)
 const aiSectionRef = ref(null)
 const agentSectionRef = ref(null)
 const keysSectionRef = ref(null)
@@ -923,6 +930,7 @@ const sectionElements = computed(() => [
   { key: 'ai', el: aiSectionRef.value },
   { key: 'agent', el: agentSectionRef.value },
   { key: 'voice', el: voiceSectionRef.value },
+  { key: 'semantic', el: semanticSectionRef.value },
   { key: 'keys', el: keysSectionRef.value },
   { key: 'startup', el: startupSectionRef.value },
   { key: 'media', el: mediaSectionRef.value },
