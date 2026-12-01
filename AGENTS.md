@@ -1,0 +1,53 @@
+# WeChatDataAnalysis — AX's private fork
+
+Self-use tool. A private fork of `LifeArchiveProject/WeChatDataAnalysis`
+(remote `upstream`) that runs **without upstream's closed native core** and adds
+an MCP server and a built-in AI assistant over AX's own WeChat data.
+
+Fork design, feature status and how to run it: [`docs/fork/README.md`](docs/fork/README.md).
+Read it before changing fork code.
+
+## Boundaries
+
+- **No closed components.** Do not download, bundle, call or reverse-engineer
+  upstream's `wechatdb` client/broker, its signed manifests, or its membership
+  servers. Do not bypass or emulate upstream's membership/licence checks. Fork
+  features are built independently on the open code and on data AX already has.
+- **Private data.** `output/` and `scratch/` hold real chat records and keys and
+  are git-ignored. Never commit them, never paste message content, wxids or keys
+  into docs, tests, commits or logs. Tests use synthetic fixtures.
+- **Read-only towards WeChat.** Never write to WeChat's own files
+  (`~/Library/Containers/com.tencent.xinWeChat/...`) or to the installed
+  `wuuud.app` data directory. Read them, copy from them, nothing else.
+- **Not for redistribution.** Upstream ships no licence. Keep the repo private;
+  do not publish builds.
+
+## Layout of fork code
+
+Fork code lives in new modules so upstream merges stay small:
+
+| Path | What |
+|---|---|
+| `src/wechat_decrypt_tool/standalone.py` | `is_standalone()` switch (default on) |
+| `src/wechat_decrypt_tool/standalone_sync/` | keeps decrypted sqlite fresh from the live encrypted databases |
+| `src/wechat_decrypt_tool/agent_api/` | tool registry shared by MCP and the assistant; tools in `agent_api/tools/` |
+| `src/wechat_decrypt_tool/access_control.py`, `routers/access.py` | API token, origin/host checks, LAN mode |
+| `src/wechat_decrypt_tool/routers/mcp.py` | MCP endpoint |
+| `src/wechat_decrypt_tool/ai/`, `routers/ai.py` | AI assistant backend |
+| `frontend/pages/ai.vue`, `frontend/components/ai/` | AI assistant UI |
+| `docs/fork/` | fork documentation |
+
+Edits to upstream files should be minimal and local (a call into fork code),
+not rewrites.
+
+## Working here
+
+- Backend: `uv sync --no-editable`, then `WECHAT_TOOL_PORT=<port> uv run --no-sync main.py`.
+  Port `10392` belongs to the installed wuuud app; use another one.
+- Frontend: `cd frontend && npm ci && NUXT_PUBLIC_API_BASE=http://127.0.0.1:<port>/api npm run dev`.
+- Checks: `uv run --no-sync pytest tests/<file>` for the area you changed;
+  `cd frontend && npm test` for frontend logic. This is a self-use tool: run the
+  focused check that covers the change, not the whole suite.
+- Stop a dev server by the PID that owns its port (`lsof -ti tcp:<port>`), never
+  with a name-pattern kill.
+- Temporary logs, reports and data go in `scratch/<category>/<task-key>/`.

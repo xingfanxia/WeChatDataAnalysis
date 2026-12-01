@@ -1,0 +1,158 @@
+"""Tool registry shared by the MCP server and the built-in AI assistant.
+
+One tool definition serves both callers: `routers/mcp.py` exposes every
+registered tool over MCP, and `ai/` hands the same list to the model as
+function tools. Add a tool once, in `agent_api/tools/`.
+
+Citations: every message a tool returns is tagged with `message_ref()` so an
+answer can point at the exact message. The frontend turns the tag into a link
+that opens the chat at that message.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable, Optional
+
+from ..logging_config import get_logger
+from .internal_api import InternalApi, InternalApiError
+
+logger = get_logger(__name__)
+
+# `[[msg:<session username>|<message id>]]` — `message id` is the `id` field of
+# /api/chat/messages items (also the `anchor_id` of /api/chat/messages/around).
+MESSAGE_REF_RE = re.compile(r"\[\[msg:([^|\]\s]+)\|([^\]\s]+)\]\]")
+
+
+def message_ref(session_username: str, message_id: str) -> str:
+    return f"[[msg:{session_username}|{message_id}]]"
+
+
+class ToolError(Exception):
+    """A failure the caller (model or MCP client) can act on. Message is shown as-is."""
+
+
+@dataclass(frozen=True)
+class ToolImage:
+    data: bytes
+    mime_type: str
+
+
+@dataclass
+class ToolResult:
+    text: str
+    structured: Optional[dict[str, Any]] = None
+    images: list[ToolImage] = field(default_factory=list)
+    is_error: bool = False
+
+
+@dataclass
+class ToolContext:
+    api: InternalApi
+    # Default account for tools whose `account` argument is omitted. None means
+    # the backend's own default account.
+    account: Optional[str] = None
+    # "mcp" | "assistant" | "task" — for logging and per-caller limits.
+    caller: str = "mcp"
+
+
+ToolHandler = Callable[[ToolContext, dict[str, Any]], Awaitable[ToolResult]]
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    name: str
+    title: str
+    description: str
+    input_schema: dict[str, Any]
+    handler: ToolHandler
+    # False for tools that change state (start an export, trigger a sync, send).
+    read_only: bool = True
+    category: str = "chat"
+
+
+_REGISTRY: dict[str, ToolSpec] = {}
+_builtin_loaded = False
+
+
+def register(spec: ToolSpec) -> None:
+    if spec.name in _REGISTRY:
+        raise ValueError(f"Duplicate agent tool: {spec.name}")
+    _REGISTRY[spec.name] = spec
+
+
+def tool(
+    *,
+    name: str,
+    title: str,
+    description: str,
+    input_schema: dict[str, Any],
+    read_only: bool = True,
+    category: str = "chat",
+) -> Callable[[ToolHandler], ToolHandler]:
+    def decorator(handler: ToolHandler) -> ToolHandler:
+        register(
+            ToolSpec(
+                name=name,
+                title=title,
+                description=description,
+                input_schema=input_schema,
+                handler=handler,
+                read_only=read_only,
+                category=category,
+            )
+        )
+        return handler
+
+    return decorator
+
+
+def _load_builtin_tools() -> None:
+    global _builtin_loaded
+    if _builtin_loaded:
+        return
+    _builtin_loaded = True
+    from . import tools  # noqa: F401  (import registers the built-in tools)
+
+
+def list_tools() -> list[ToolSpec]:
+    _load_builtin_tools()
+    return sorted(_REGISTRY.values(), key=lambda spec: spec.name)
+
+
+def get_tool(name: str) -> Optional[ToolSpec]:
+    _load_builtin_tools()
+    return _REGISTRY.get(name)
+
+
+def _check_arguments(spec: ToolSpec, arguments: dict[str, Any]) -> None:
+    schema = spec.input_schema or {}
+    properties = schema.get("properties") or {}
+    for key in schema.get("required") or []:
+        if arguments.get(key) in (None, ""):
+            raise ToolError(f"Missing required argument: {key}")
+    unknown = sorted(set(arguments) - set(properties))
+    if unknown:
+        raise ToolError(
+            f"Unknown argument(s): {', '.join(unknown)}. Allowed: {', '.join(sorted(properties))}"
+        )
+
+
+async def call_tool(name: str, arguments: Optional[dict[str, Any]], context: ToolContext) -> ToolResult:
+    """Run a tool. Never raises: failures come back as `is_error` results."""
+
+    spec = get_tool(name)
+    if spec is None:
+        return ToolResult(text=f"Unknown tool: {name}", is_error=True)
+    args = dict(arguments or {})
+    try:
+        _check_arguments(spec, args)
+        return await spec.handler(context, args)
+    except ToolError as exc:
+        return ToolResult(text=str(exc), is_error=True)
+    except InternalApiError as exc:
+        return ToolResult(text=str(exc), is_error=True)
+    except Exception as exc:
+        logger.exception("[agent-api] tool failed name=%s caller=%s", name, context.caller)
+        return ToolResult(text=f"Tool {name} failed: {type(exc).__name__}: {exc}", is_error=True)

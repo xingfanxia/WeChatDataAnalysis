@@ -52,6 +52,13 @@ from .img_helper import IMG_HELPER
 from .routers.biz import router as _biz_router
 from .routers.system import router as _system_router
 from .routers.cdn import router as _cdn_router
+from .routers.access import router as _access_router
+from .routers.ai import router as _ai_router
+from .routers.mcp import router as _mcp_router
+from .routers.standalone_sync import router as _standalone_sync_router
+from .access_control import install_access_control
+from .standalone import is_standalone
+from .standalone_sync import STANDALONE_SYNC
 
 app = FastAPI(
     title="微信数据库解密工具",
@@ -149,6 +156,11 @@ app.include_router(_favorites_router)
 app.include_router(_record_export_router)
 app.include_router(_system_router)
 app.include_router(_cdn_router)
+app.include_router(_access_router)
+app.include_router(_ai_router)
+app.include_router(_mcp_router)
+app.include_router(_standalone_sync_router)
+install_access_control(app)
 
 
 # Python's MIME database inherits Windows registry overrides.  Keep the
@@ -265,6 +277,10 @@ _maybe_mount_frontend()
 
 @app.on_event("startup")
 async def _startup_native_core() -> None:
+    if is_standalone():
+        # Fork: the closed native core is not shipped; reads use decrypted sqlite
+        # kept fresh by standalone_sync (see docs/fork/README.md).
+        return
     from .native_core_client import configure_native_core_entrypoint
 
     configure_native_core_entrypoint()
@@ -273,10 +289,16 @@ async def _startup_native_core() -> None:
 
 @app.on_event("startup")
 async def _startup_background_jobs() -> None:
-    try:
-        WCDB_REALTIME.start_background_prime()
-    except Exception:
-        logger.exception("Failed to start native-core account preparation")
+    if is_standalone():
+        try:
+            STANDALONE_SYNC.start()
+        except Exception:
+            logger.exception("Failed to start standalone sync service")
+    else:
+        try:
+            WCDB_REALTIME.start_background_prime()
+        except Exception:
+            logger.exception("Failed to start native-core account preparation")
     try:
         CHAT_REALTIME_AUTOSYNC.start()
     except Exception:
@@ -293,6 +315,10 @@ async def _startup_background_jobs() -> None:
 
 @app.on_event("shutdown")
 async def _shutdown_wcdb_realtime() -> None:
+    try:
+        STANDALONE_SYNC.stop()
+    except Exception:
+        pass
     try:
         CHAT_REALTIME_AUTOSYNC.stop()
     except Exception:
