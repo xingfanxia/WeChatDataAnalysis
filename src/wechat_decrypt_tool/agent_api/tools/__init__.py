@@ -14,6 +14,7 @@ from . import (  # noqa: F401
     realtime,
     records,
     search,
+    semantic,
     sessions,
     stats,
 )

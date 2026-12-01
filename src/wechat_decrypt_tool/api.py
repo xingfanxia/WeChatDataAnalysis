@@ -56,6 +56,9 @@ from .routers.access import router as _access_router
 from .routers.ai import router as _ai_router
 from .routers.mcp import router as _mcp_router
 from .routers.standalone_sync import router as _standalone_sync_router
+from .routers.semantic_search import router as _semantic_search_router
+from .routers.insights import router as _insights_router
+from .routers.local_edits import router as _local_edits_router
 from .access_control import install_access_control
 from .standalone import is_standalone
 from .standalone_sync import STANDALONE_SYNC
@@ -160,6 +163,9 @@ app.include_router(_access_router)
 app.include_router(_ai_router)
 app.include_router(_mcp_router)
 app.include_router(_standalone_sync_router)
+app.include_router(_semantic_search_router)
+app.include_router(_insights_router)
+app.include_router(_local_edits_router)
 install_access_control(app)
 
 
