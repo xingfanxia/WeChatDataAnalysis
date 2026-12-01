@@ -53,6 +53,12 @@ from ..native_core_export import (
     encrypt_export_file_and_remove_source,
     erase_export_content_key,
 )
+from ..standalone_export import (
+    SEAL_STATUS_UNSEALED,
+    sealing_enabled,
+    unsealed_file_response_fields,
+    write_html_file,
+)
 from ..xlsx_export import build_xlsx_workbook
 from ..wcdb_realtime import (
     WCDB_REALTIME,
@@ -2686,6 +2692,9 @@ def _write_html_export(
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>联系人导出</title><style>{export_css("contacts")}</style></head><body><div class="records-page"><main class="records-frame"><header class="masthead"><div><h1>联系人</h1><span class="count">共<strong>{len(contacts)}</strong>个联系人</span></div><div class="export-meta">账号 {html.escape(account)} · 数据源 {html.escape(source)}</div></header><div class="section-bar"><strong>全部联系人</strong><span>已显示 {len(contacts)} 个</span></div>{content}</main></div></body></html>
 '''
+    if not sealing_enabled():
+        write_html_file(output_path, document)  # Fork: standalone mode writes the page unsealed.
+        return "", ""
     return write_protected_html_file(output_path, document, export_id)
 
 
@@ -2886,7 +2895,8 @@ def list_chat_contacts(
 
 @router.post("/api/chat/contacts/export", summary="导出联系人")
 def export_chat_contacts(request: Request, req: ContactExportRequest):
-    load_wce_integrity_native()
+    if sealing_enabled():  # Fork: standalone mode writes contact exports unsealed.
+        load_wce_integrity_native()
     account_dir = _resolve_account_dir(req.account)
 
     output_dir_raw = _normalize_text(req.output_dir)
@@ -2947,6 +2957,8 @@ def export_chat_contacts(request: Request, req: ContactExportRequest):
     )
     output_path = plaintext_output_path
     encrypted_output_path: Path | None = None
+    integrity_manifest_path: Path | str = ""
+    integrity_signature_path: Path | str = ""
 
     try:
         content_key = decode_export_content_key(
@@ -2996,7 +3008,7 @@ def export_chat_contacts(request: Request, req: ContactExportRequest):
                 contacts=export_contacts,
                 include_avatar_link=bool(req.include_avatar_link),
             )
-        if fmt != "html":
+        if fmt != "html" and sealing_enabled():
             integrity_manifest_path, integrity_signature_path = write_file_integrity_sidecars(output_path, export_id)
         native_integrity_manifest_path, native_integrity_signature_path = (
             native_file_integrity_sidecar_paths(output_path)
@@ -3053,6 +3065,7 @@ def export_chat_contacts(request: Request, req: ContactExportRequest):
             else ("WES1" if native_integrity_signature_path.is_file() else "legacy")
         ),
         "count": len(export_contacts),
+        **({} if sealing_enabled() else unsealed_file_response_fields()),
     }
 
 
@@ -3069,6 +3082,9 @@ def seal_chat_contacts_browser_export(req: ContactBrowserExportSealRequest):
         raise HTTPException(status_code=400, detail="Invalid export payload.") from exc
     if len(payload) > 64 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="Export payload is too large.")
+    if not sealing_enabled():
+        # Fork: nothing to seal in standalone mode; the browser writes the file unchanged.
+        return {"status": "success", "sealStatus": SEAL_STATUS_UNSEALED}
     file_name = Path(req.file_name).name
     sealed = (
         seal_protected_html_bytes(file_name, payload, uuid.uuid4().hex)

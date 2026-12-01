@@ -60,10 +60,14 @@ class TestContactsExport(unittest.TestCase):
             self.assertIn('src="https://example.test/avatar?id=1&amp;size=0"', document)
             self.assertNotIn("<table", document)
             self.assertIn("小明 &lt;好友&gt;", document)
-            self.assertIn('data-wce-protected-root="1"', document)
-            self.assertIn('data-wce-integrity-bundle="1"', document)
-            self.assertIn('data-wce-runtime="1"', document)
-            self.assertIn('id="wceBrandAttribution"', document)
+            from wechat_decrypt_tool.standalone_export import sealing_enabled
+
+            # Fork: standalone mode writes the page unsealed (no integrity runtime or attribution).
+            for marker in ('data-wce-protected-root="1"', 'data-wce-integrity-bundle="1"', 'data-wce-runtime="1"', 'id="wceBrandAttribution"'):
+                if sealing_enabled():
+                    self.assertIn(marker, document)
+                else:
+                    self.assertNotIn(marker, document)
             for label in ("用户名", "显示名称", "备注", "昵称", "微信号", "地区", "来源"):
                 self.assertIn(f">{label}<", document)
                 self.assertEqual(document.count(f">{label}<"), 1, label)

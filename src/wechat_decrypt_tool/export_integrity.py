@@ -15,12 +15,18 @@ from pathlib import Path
 from typing import Any, Iterable
 
 from .native_core_export import seal_export_manifest
+from .standalone_export import export_css as _standalone_export_css
+from .standalone_export import sealing_enabled
 
 
 _NATIVE_ERROR = "导出完整性组件初始化失败。"
+# Fork: standalone mode writes exports unsealed; reaching the closed module there is a bug.
+_STANDALONE_SEALING_DISABLED = "standalone mode writes exports unsealed; the closed export integrity module is not used."
 
 
 def load_wce_integrity_native() -> Any:
+    if not sealing_enabled():
+        raise RuntimeError(_STANDALONE_SEALING_DISABLED)
     module_name = f"{__package__}.native.wce_integrity"
     existing = sys.modules.get(module_name)
     if existing is not None:
@@ -96,6 +102,8 @@ def load_wce_integrity_native() -> Any:
 
 
 def export_css(kind: str) -> str:
+    if not sealing_enabled():
+        return _standalone_export_css(kind)
     try:
         value = str(load_wce_integrity_native().export_css(str(kind or "")))
     except Exception as exc:
@@ -288,7 +296,10 @@ def _write_native_zip_sidecars(
 
 class IntegrityZipWriter:
     def __init__(self, archive: zipfile.ZipFile):
-        load_wce_integrity_native()
+        # Fork: in standalone mode this is a plain pass-through that records nothing.
+        self._sealing = sealing_enabled()
+        if self._sealing:
+            load_wce_integrity_native()
         self._archive = archive
         self._entries: dict[str, dict[str, Any]] = {}
 
@@ -299,7 +310,7 @@ class IntegrityZipWriter:
         result = self._archive.writestr(zinfo_or_arcname, data, *args, **kwargs)
         arcname = getattr(zinfo_or_arcname, "filename", zinfo_or_arcname)
         normalized = _arcname(arcname)
-        if normalized and not normalized.endswith("/"):
+        if self._sealing and normalized and not normalized.endswith("/"):
             self._entries[normalized] = _native_entry_bytes(normalized, data)
         return result
 
@@ -309,13 +320,13 @@ class IntegrityZipWriter:
         else:
             result = self._archive.write(filename, arcname, *args, **kwargs)
         normalized = _arcname(arcname if arcname is not None else filename)
-        if normalized and not normalized.endswith("/"):
+        if self._sealing and normalized and not normalized.endswith("/"):
             self._entries[normalized] = native_file_entry(Path(filename), normalized)
         return result
 
     def add_file_entry(self, path: Path, arcname: Any) -> None:
         normalized = _arcname(arcname)
-        if normalized and not normalized.endswith("/"):
+        if self._sealing and normalized and not normalized.endswith("/"):
             self._entries[normalized] = native_file_entry(Path(path), normalized)
 
     def integrity_entries(self) -> list[dict[str, Any]]:

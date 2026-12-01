@@ -443,6 +443,7 @@ class TestChatIncrementalExport(unittest.TestCase):
                     else:
                         os.environ["WECHAT_TOOL_DATA_DIR"] = previous
 
+    @mock.patch.dict(os.environ, {"WECHAT_TOOL_STANDALONE": "0"})  # fork: upstream folder runtime only
     def test_html_folder_runtime_disables_zip_integrity_and_migrates_old_asset(self):
         with TemporaryDirectory() as td:
             root = Path(td)
@@ -604,9 +605,13 @@ class TestChatIncrementalExport(unittest.TestCase):
                 )
 
                 runtime_text = (folder / "assets" / "chat-export.js").read_text(encoding="utf-8")
-                self.assertIn("loadFolderSessionCatalog", runtime_text)
-                self.assertIn("syncFolderSessionCatalog", runtime_text)
-                self.assertIn("new URL('chat-sessions.js', wceFolderRuntimeSrc)", runtime_text)
+                if service._export_sealing_enabled():
+                    self.assertIn("loadFolderSessionCatalog", runtime_text)
+                    self.assertIn("syncFolderSessionCatalog", runtime_text)
+                    self.assertIn("new URL('chat-sessions.js', wceFolderRuntimeSrc)", runtime_text)
+                else:
+                    # Fork: the standalone viewer reads the same shared catalog.
+                    self.assertIn("__WCE_FOLDER_SESSIONS__", runtime_text)
 
                 second_page = next(
                     page
@@ -1240,6 +1245,7 @@ class TestChatIncrementalExport(unittest.TestCase):
                 else:
                     os.environ["WECHAT_TOOL_DATA_DIR"] = previous
 
+    @mock.patch.dict(os.environ, {"WECHAT_TOOL_STANDALONE": "0"})  # fork: upstream baselines; standalone HTML adds htmlRuntime
     def test_only_a_missing_location_type_keeps_the_baseline_config(self):
         import wechat_decrypt_tool.chat_incremental_export as incremental
 

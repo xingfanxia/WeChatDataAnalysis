@@ -7,6 +7,7 @@ import zipfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+import os
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -181,7 +182,12 @@ class TestAccountArchiveCrossPlatform(unittest.TestCase):
             with zipfile.ZipFile(archive_path) as archive:
                 names = archive.namelist()
                 self.assertTrue(all("\\" not in name for name in names))
-                self.assertIn("_integrity/manifest.wce", names)
+                # Fork: standalone archives are unsealed and must still import.
+                sealed = os.environ.get("WECHAT_TOOL_STANDALONE", "1").strip() == "0"
+                if sealed:
+                    self.assertIn("_integrity/manifest.wce", names)
+                else:
+                    self.assertFalse([name for name in names if name.startswith("_integrity/")])
                 self.assertIn("wxid_cross_platform/contact.db", names)
                 self.assertIn("wxid_cross_platform/resource/images/photo.bin", names)
 
@@ -196,7 +202,7 @@ class TestAccountArchiveCrossPlatform(unittest.TestCase):
             ):
                 preview = import_decrypted._validate_import_archive(archive_path)
                 self.assertEqual(preview["username"], "wxid_cross_platform")
-                self.assertTrue(preview["integrity_present"])
+                self.assertEqual(preview["integrity_present"], sealed)
                 events = asyncio.run(_consume_import(archive_path))
 
             self.assertEqual(events[-1]["type"], "complete", msg=events)
@@ -223,6 +229,7 @@ class TestAccountArchiveCrossPlatform(unittest.TestCase):
             self.assertFalse(list(output_dir.glob(".wxid_cross_platform.import-*")))
             self.assertFalse(list((root / "mac-data" / "import-tmp").glob("account-archive-*")))
 
+    @patch.dict(os.environ, {"WECHAT_TOOL_STANDALONE": "0"})  # fork: needs the sealed manifest
     def test_tampered_archive_is_rejected_without_replacing_existing_account(self):
         with TemporaryDirectory() as td:
             root = Path(td)

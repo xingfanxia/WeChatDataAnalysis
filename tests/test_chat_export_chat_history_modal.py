@@ -8,6 +8,7 @@ import sys
 import unittest
 import zipfile
 import importlib
+import unittest.mock
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -220,6 +221,7 @@ class TestChatExportChatHistoryModal(unittest.TestCase):
                 else:
                     os.environ["WECHAT_TOOL_DATA_DIR"] = prev_data
 
+    @unittest.mock.patch.dict(os.environ, {"WECHAT_TOOL_STANDALONE": "0"})  # fork: upstream sealing path only
     def test_chat_history_runtime_uses_video_map_for_video_links(self):
         from wechat_decrypt_tool import chat_export_service
 

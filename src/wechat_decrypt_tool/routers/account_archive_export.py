@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field, SecretStr
 
 from ..chat_helpers import _resolve_account_dir
 from ..export_integrity import IntegrityZipWriter, write_zip_integrity_sidecars
+from ..standalone_export import sealing_enabled
 from ..native_core_export import (
     decode_export_content_key,
     encrypt_export_file_and_remove_source,
@@ -448,7 +449,8 @@ def _run_account_archive_export(export_id: str, payload: dict[str, Any]) -> None
                             f"({processed_bytes / 1024 / 1024:.1f}/{total_bytes / 1024 / 1024:.1f} MB)."
                         ),
                     )
-            write_zip_integrity_sidecars(zf, export_id)
+            if sealing_enabled():  # Fork: standalone archives carry no _integrity/ entries.
+                write_zip_integrity_sidecars(zf, export_id)
 
         _check_cancel(job, tmp_path)
         _update_job(export_id, progress=97, message="Finalizing ZIP archive...", detail="Moving archive to target folder.")

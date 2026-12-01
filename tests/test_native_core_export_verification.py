@@ -20,6 +20,12 @@ from wechat_decrypt_tool.native_core_export import seal_export_manifest
 from wechat_decrypt_tool.native_core_lease import refresh_native_core_lease
 
 
+@pytest.fixture(autouse=True)
+def _upstream_sealing_mode(monkeypatch):
+    # Fork: these tests cover upstream's native sealing/encryption path, which standalone mode does not use.
+    monkeypatch.setenv("WECHAT_TOOL_STANDALONE", "0")
+
+
 def test_build_active_license_state_matches_native_protocol_value() -> None:
     assert NativeCoreLicenseState.BUILD_ACTIVE == 4
 

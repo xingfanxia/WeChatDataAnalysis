@@ -26,6 +26,7 @@ from ..native_core_export import (
     encrypt_export_file_and_remove_source,
     erase_export_content_key,
 )
+from ..standalone_export import sealing_enabled, unsealed_file_response_fields, write_html_file
 from ..xlsx_export import build_xlsx_workbook
 from .biz import get_biz_messages, get_wechat_pay_records
 from .favorites import list_favorites
@@ -770,7 +771,8 @@ def _render_excel(payload: dict[str, Any]) -> bytes:
 
 @router.post("/api/records/export", summary="导出收藏和通用记录")
 def export_records(request: Request, req: RecordExportRequest):
-    load_wce_integrity_native()
+    if sealing_enabled():  # Fork: standalone mode writes record exports unsealed.
+        load_wce_integrity_native()
     output_raw = _clean_text(req.output_dir)
     if not output_raw:
         raise HTTPException(status_code=400, detail="output_dir is required.")
@@ -876,6 +878,8 @@ def export_records(request: Request, req: RecordExportRequest):
     )
     output_path = plaintext_output_path
     encrypted_output_path: Path | None = None
+    integrity_manifest_path: Path | str = ""
+    integrity_signature_path: Path | str = ""
     try:
         content_key = decode_export_content_key(
             req.content_key_base64.get_secret_value() if req.content_key_base64 else None,
@@ -894,8 +898,11 @@ def export_records(request: Request, req: RecordExportRequest):
             _write_atomic_bytes(output_path, _render_excel(payload))
         else:
             content = _render_html(payload)
-            integrity_manifest_path, integrity_signature_path = write_protected_html_file(output_path, content, export_id)
-        if req.format != "html":
+            if sealing_enabled():
+                integrity_manifest_path, integrity_signature_path = write_protected_html_file(output_path, content, export_id)
+            else:
+                write_html_file(output_path, content)
+        if req.format != "html" and sealing_enabled():
             integrity_manifest_path, integrity_signature_path = write_file_integrity_sidecars(output_path, export_id)
         native_integrity_manifest_path, native_integrity_signature_path = (
             native_file_integrity_sidecar_paths(output_path)
@@ -954,4 +961,5 @@ def export_records(request: Request, req: RecordExportRequest):
         ),
         "count": len(items),
         "types": sorted(selected_types),
+        **({} if sealing_enabled() else unsealed_file_response_fields()),
     }

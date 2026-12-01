@@ -862,7 +862,8 @@ const writeWebExportFile = async ({ fileName, content, seal = true }) => {
   const writable = await fileHandle.createWritable()
   await writable.write(sealed?.protectedContentBase64 ? exportContentFromBase64(sealed.protectedContentBase64) : content)
   await writable.close()
-  if (sealed) {
+  // fork: standalone backend answers { sealStatus: 'unsealed' } with no sidecar files to write
+  if (sealed?.manifestFileName) {
     if (sealed.integrityFileName) {
       await writeWebExportFile({ fileName: sealed.integrityFileName, content: sealed.integrity, seal: false })
     }

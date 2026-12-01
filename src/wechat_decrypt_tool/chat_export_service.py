@@ -98,6 +98,12 @@ from .native_core_export import (
     erase_export_content_key,
 )
 from .native_core_telemetry import record_product_event
+from .standalone_export import CHAT_CSS_ASSET as _STANDALONE_CHAT_CSS_ASSET
+from .standalone_export import CHAT_JS_ASSET as _STANDALONE_CHAT_JS_ASSET
+from .standalone_export import chat_css as _standalone_chat_css
+from .standalone_export import chat_runtime_js as _standalone_chat_runtime_js
+from .standalone_export import page_fragment_js as _standalone_page_fragment_js
+from .standalone_export import sealing_enabled as _export_sealing_enabled
 from .xlsx_export import build_xlsx_workbook
 from .wcdb_realtime import (
     WCDB_REALTIME,
@@ -643,6 +649,13 @@ _MOBILE_EXPORT_CSS = """
 
 
 def _load_ui_css_bundle(*, ui_public_dir: Optional[Path], report: dict[str, Any]) -> str:
+    if not _export_sealing_enabled():
+        # Fork: standalone mode styles the export with the app's built CSS plus fork rules.
+        return (
+            f'{_standalone_chat_css(ui_public_dir, report).rstrip()}\n'
+            f'{_VOICE_TRANSCRIPT_EXPORT_CSS}\n'
+            f'{_MOBILE_EXPORT_CSS}\n'
+        )
     del ui_public_dir, report
     return (
         f'{_native_export_css("chat").rstrip()}\n'
@@ -1174,6 +1187,8 @@ def _html_export_integrity_script_tag(*, src: str) -> str:
 
 
 def _html_export_attribution_html() -> str:
+    if not _export_sealing_enabled():
+        return ""  # Fork: upstream's attribution footer comes from the closed module.
     return _native_text(_load_wce_integrity_native(), "attribution_html")
 
 
@@ -1182,6 +1197,8 @@ def _html_export_gate_style() -> str:
 
 
 def _html_export_page_fragment_js(*, export_id: str, arc_js: str, page_no: int, fragment_html: str) -> str:
+    if not _export_sealing_enabled():
+        return _standalone_page_fragment_js(page_no, fragment_html)
     return _native_text(
         _load_wce_integrity_native(),
         "page_fragment_js",
@@ -2482,7 +2499,7 @@ class ChatExportManager:
             _safe_trace(trace, "zip_open_start", tmpZip=str(tmp_zip))
             native_integrity = (
                 _load_wce_integrity_native()
-                if folder_context is None or export_format == "html"
+                if _export_sealing_enabled() and (folder_context is None or export_format == "html")
                 else None
             )
             with zipfile.ZipFile(tmp_zip, mode="w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as raw_zf:
@@ -2549,9 +2566,9 @@ class ChatExportManager:
                     phase_started = time.perf_counter()
                     _safe_trace(trace, "html_assets_start")
                     ui_public_dir = _resolve_ui_public_dir()
-                    if folder_context is not None:
-                        css_asset_path = "assets/chat-export.css"
-                        js_asset_path = "assets/chat-export.js"
+                    if folder_context is not None or not _export_sealing_enabled():
+                        css_asset_path = _STANDALONE_CHAT_CSS_ASSET
+                        js_asset_path = _STANDALONE_CHAT_JS_ASSET
                         integrity_asset_path = ""
                         manifest_asset_path = ""
                         signature_asset_path = ""
@@ -2560,7 +2577,9 @@ class ChatExportManager:
                         manifest_asset_path, signature_asset_path = _html_export_integrity_sidecar_paths(job.export_id)
                     css_payload = _minify_css_for_export(_load_ui_css_bundle(ui_public_dir=ui_public_dir, report=report))
                     js_payload = (
-                        _html_export_folder_runtime_js(native_integrity)
+                        _standalone_chat_runtime_js()
+                        if not _export_sealing_enabled()
+                        else _html_export_folder_runtime_js(native_integrity)
                         if folder_context is not None
                         else _html_export_runtime_js(native_integrity)
                     )
@@ -2576,6 +2595,8 @@ class ChatExportManager:
                     if folder_context is not None:
                         job.options["_htmlAssets"]["folderMode"] = True
                         job.options["_htmlAssets"]["sessionCatalogPath"] = "assets/chat-sessions.js"
+                    if not _export_sealing_enabled():
+                        job.options["_htmlAssets"]["unsealed"] = True
                     zf.writestr(css_asset_path, css_payload)
                     zf.writestr(js_asset_path, js_payload)
 
@@ -3482,17 +3503,21 @@ class ChatExportManager:
                     parts.append('  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />\n')
                     parts.append(f"  <title>{esc_text(archive_title)}导出</title>\n")
                     html_assets = dict(job.options.get("_htmlAssets") or {})
+                    unsealed = bool(html_assets.get("unsealed"))
                     css_asset_path = str(html_assets.get("cssPath") or _html_export_asset_paths(job.export_id)[0])
                     js_asset_path = str(html_assets.get("jsPath") or _html_export_asset_paths(job.export_id)[1])
                     session_catalog_path = str(html_assets.get("sessionCatalogPath") or "assets/chat-sessions.js")
-                    integrity_asset_path = str(html_assets.get("integrityPath") or _html_export_asset_paths(job.export_id)[2])
+                    integrity_asset_path = str(
+                        html_assets.get("integrityPath") or ("" if unsealed else _html_export_asset_paths(job.export_id)[2])
+                    )
                     css_integrity = str(html_assets.get("cssIntegrity") or "")
                     js_integrity = str(html_assets.get("jsIntegrity") or "")
-                    if folder_context is not None:
+                    if folder_context is not None or unsealed:
                         parts.append(f'  <link id="wceStyle" rel="stylesheet" href="{esc_attr(css_asset_path)}" />\n')
-                        parts.append(
-                            f'  <script defer src="{esc_attr(session_catalog_path)}" data-wce-folder-sessions="1"></script>\n'
-                        )
+                        if folder_context is not None:
+                            parts.append(
+                                f'  <script defer src="{esc_attr(session_catalog_path)}" data-wce-folder-sessions="1"></script>\n'
+                            )
                         parts.append(f'  <script defer src="{esc_attr(js_asset_path)}"></script>\n')
                     else:
                         parts.append(_html_export_gate_style())
@@ -3506,7 +3531,7 @@ class ChatExportManager:
                         '  <div id="wceJsMissing" style="position:fixed;top:0;left:0;right:0;z-index:9999;background:#FEF3C7;color:#92400E;border-bottom:1px solid #F59E0B;padding:8px 12px;font-size:12px;line-height:1.4">'
                         + (
                             "提示：此页面需要 JavaScript 才能使用“合并聊天记录”等交互功能。若该提示一直存在，请确认导出目录中的运行时文件完整。</div>\n"
-                            if folder_context is not None
+                            if folder_context is not None or unsealed
                             else "提示：此页面需要 JavaScript 才能使用“合并聊天记录”等交互功能。若该提示一直存在，请确认已完整解压导出目录，并检查 assets/_wce/ 下的运行时文件是否完整。</div>\n"
                         )
                     )
@@ -3625,6 +3650,8 @@ class ChatExportManager:
                 if folder_context is not None:
                     # 可持续目录由基线保存逐文件摘要；不可变 ZIP 的阻断式完整性链不适用于原地更新。
                     pass
+                elif not _export_sealing_enabled():
+                    pass  # Fork: standalone mode writes the archive unsealed (no _integrity/ entries).
                 elif export_format == "html":
                     try:
                         html_assets = dict(job.options.get("_htmlAssets") or {})
@@ -5972,6 +5999,9 @@ def _html_incremental_snapshot_text(text: str) -> Optional[dict[str, Any]]:
     )
     page_match = page_pattern.search(text, content_start)
     brand_at = text.find('<div id="wceBrandAttribution"', content_start)
+    if brand_at < 0:
+        # Fork: unsealed pages have no attribution footer; the media index follows the message list.
+        brand_at = text.find('<script type="application/json" id="wceMediaIndex">', content_start)
     boundary = page_match.start() if page_match is not None else brand_at
     if boundary < 0:
         return None
@@ -6099,10 +6129,22 @@ def _write_conversation_html(
 
     rel_root = "../../"
     html_assets = dict(getattr(job, "options", {}).get("_htmlAssets") or {})
+    if not _export_sealing_enabled():
+        # Fork: standalone pages link the plain fork stylesheet/runtime, never the closed module's assets.
+        html_assets = {
+            "cssPath": _STANDALONE_CHAT_CSS_ASSET,
+            "jsPath": _STANDALONE_CHAT_JS_ASSET,
+            **html_assets,
+            "integrityPath": "",
+            "unsealed": True,
+        }
+    unsealed = bool(html_assets.get("unsealed"))
     css_asset_path = str(html_assets.get("cssPath") or _html_export_asset_paths(job.export_id)[0])
     js_asset_path = str(html_assets.get("jsPath") or _html_export_asset_paths(job.export_id)[1])
     session_catalog_path = str(html_assets.get("sessionCatalogPath") or "assets/chat-sessions.js")
-    integrity_asset_path = str(html_assets.get("integrityPath") or _html_export_asset_paths(job.export_id)[2])
+    integrity_asset_path = str(
+        html_assets.get("integrityPath") or ("" if unsealed else _html_export_asset_paths(job.export_id)[2])
+    )
     css_integrity = str(html_assets.get("cssIntegrity") or "")
     js_integrity = str(html_assets.get("jsIntegrity") or "")
     folder_mode = bool(html_assets.get("folderMode"))
@@ -6543,11 +6585,12 @@ def _write_conversation_html(
             tw.write('  <meta charset="utf-8" />\n')
             tw.write('  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />\n')
             tw.write(f"  <title>{esc_text(page_title)}</title>\n")
-            if folder_mode:
+            if folder_mode or unsealed:
                 tw.write(f'  <link id="wceStyle" rel="stylesheet" href="{esc_attr(css_href)}" />\n')
-                tw.write(
-                    f'  <script defer src="{esc_attr(session_catalog_src)}" data-wce-folder-sessions="1"></script>\n'
-                )
+                if folder_mode:
+                    tw.write(
+                        f'  <script defer src="{esc_attr(session_catalog_src)}" data-wce-folder-sessions="1"></script>\n'
+                    )
                 tw.write(f'  <script defer src="{esc_attr(js_src)}"></script>\n')
             else:
                 tw.write(_html_export_gate_style())
@@ -6561,7 +6604,7 @@ def _write_conversation_html(
                 '  <div id="wceJsMissing" style="position:fixed;top:0;left:0;right:0;z-index:9999;background:#FEF3C7;color:#92400E;border-bottom:1px solid #F59E0B;padding:8px 12px;font-size:12px;line-height:1.4">'
                 + (
                     "提示：此页面需要 JavaScript 才能使用“合并聊天记录”等交互功能。若该提示一直存在，请确认导出目录中的运行时文件完整。</div>\n"
-                    if folder_mode
+                    if folder_mode or unsealed
                     else "提示：此页面需要 JavaScript 才能使用“合并聊天记录”等交互功能。若该提示一直存在，请确认已完整解压导出目录，并检查 assets/_wce/ 下的运行时文件是否完整。</div>\n"
                 )
             )

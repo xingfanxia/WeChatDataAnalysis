@@ -1,7 +1,8 @@
 """State-changing tools: trigger a data sync, export chats.
 
-Exports are written by this module from the open message API (upstream's chat
-export needs its closed export component, which the fork does not ship). They
+Agent exports are written by this module from the message API rather than
+through the UI's export jobs (those take a caller-chosen target and include
+media; see docs/fork/exports.md). They
 never include the account archive (it holds key files) and never write to a
 caller-chosen place: each export gets a fresh server-generated task directory
 under `<output dir>/agent_exports/<export id>/` with server-generated file

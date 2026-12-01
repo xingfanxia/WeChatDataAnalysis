@@ -18,6 +18,7 @@ from wechat_decrypt_tool.routers import chat_contacts, record_export
 from wechat_decrypt_tool.routers.chat_export import ChatExportCreateRequest
 from wechat_decrypt_tool.routers.sns_export import SnsExportCreateRequest
 from wechat_decrypt_tool import sns_export_service
+from wechat_decrypt_tool.standalone_export import sealing_enabled
 from wechat_decrypt_tool.xlsx_export import build_xlsx_workbook
 
 
@@ -45,6 +46,22 @@ def _assert_workbook(test_case: unittest.TestCase, data: bytes) -> None:
 
 
 class TestExcelExportFormat(unittest.TestCase):
+    # Fork: standalone exports are written unsealed; upstream mode keeps its sidecars.
+    def _assert_file_seal(self, result):
+        if sealing_enabled():
+            self.assertTrue(Path(result["integrityManifestPath"]).is_file())
+            self.assertTrue(Path(result["integritySignaturePath"]).is_file())
+        else:
+            self.assertEqual(result["sealStatus"], "unsealed")
+            self.assertEqual(result["integrityManifestPath"], "")
+
+    def _assert_archive_seal(self, names):
+        if sealing_enabled():
+            self.assertIn("_integrity/manifest.wce", names)
+            self.assertIn("_integrity/signature.wce", names)
+        else:
+            self.assertFalse([name for name in names if name.startswith("_integrity/")])
+
     def test_xlsx_builder_creates_open_xml_workbook(self):
         workbook = build_xlsx_workbook(
             [("导出", ["名称", "内容"], [["Alice", "你好"], ["Formula", "=SUM(A1:A2)"]])]
@@ -101,8 +118,7 @@ class TestExcelExportFormat(unittest.TestCase):
             contact_path = Path(result["outputPath"])
             self.assertEqual(contact_path.suffix, ".xlsx")
             _assert_workbook(self, contact_path.read_bytes())
-            self.assertTrue(Path(result["integrityManifestPath"]).is_file())
-            self.assertTrue(Path(result["integritySignaturePath"]).is_file())
+            self._assert_file_seal(result)
 
             record = {
                 "kind": "transfer",
@@ -124,8 +140,7 @@ class TestExcelExportFormat(unittest.TestCase):
             record_path = Path(result["outputPath"])
             self.assertEqual(record_path.suffix, ".xlsx")
             _assert_workbook(self, record_path.read_bytes())
-            self.assertTrue(Path(result["integrityManifestPath"]).is_file())
-            self.assertTrue(Path(result["integritySignaturePath"]).is_file())
+            self._assert_file_seal(result)
 
     def test_chat_excel_archive_contains_workbooks(self):
         with TemporaryDirectory() as td:
@@ -160,8 +175,7 @@ class TestExcelExportFormat(unittest.TestCase):
             self.assertEqual(job.status, "done", msg=job.error)
             self.assertIsNotNone(job.zip_path)
             with zipfile.ZipFile(job.zip_path) as archive:
-                self.assertIn("_integrity/manifest.wce", archive.namelist())
-                self.assertIn("_integrity/signature.wce", archive.namelist())
+                self._assert_archive_seal(archive.namelist())
                 self.assertIn("index.xlsx", archive.namelist())
                 message_workbook = next(name for name in archive.namelist() if name.endswith("/messages.xlsx"))
                 self.assertFalse(any(name.endswith("/messages.json") for name in archive.namelist()))
@@ -201,8 +215,7 @@ class TestExcelExportFormat(unittest.TestCase):
             ):
                 output = manager._run_job(job, account_dir)
             with zipfile.ZipFile(output) as archive:
-                self.assertIn("_integrity/manifest.wce", archive.namelist())
-                self.assertIn("_integrity/signature.wce", archive.namelist())
+                self._assert_archive_seal(archive.namelist())
                 self.assertIn("index.xlsx", archive.namelist())
                 self.assertIn("sns_wxid_alice.xlsx", archive.namelist())
                 _assert_workbook(self, archive.read("index.xlsx"))

@@ -8,6 +8,7 @@ import zipfile
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+import os
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,6 +26,7 @@ from wechat_decrypt_tool.routers import account_archive_export, chat_contacts
 from wechat_decrypt_tool import sns_export_service
 
 
+@patch.dict(os.environ, {"WECHAT_TOOL_STANDALONE": "0"})  # fork: upstream sealing path only
 class TestExportIntegrity(unittest.TestCase):
     def test_native_module_owns_every_export_stylesheet(self):
         expected = {

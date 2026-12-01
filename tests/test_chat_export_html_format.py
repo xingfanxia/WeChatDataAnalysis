@@ -9,6 +9,7 @@ import sys
 import unittest
 import zipfile
 import importlib
+import unittest.mock
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -47,6 +48,7 @@ class TestChatExportHtmlFormat(unittest.TestCase):
         self.assertIn("env(safe-area-inset-bottom,0px)", css_text)
         self.assertNotIn("calc(48px+env", css_text)
 
+    @unittest.mock.patch.dict(os.environ, {"WECHAT_TOOL_STANDALONE": "0"})  # fork: upstream sealing path only
     def test_html_export_runtime_keeps_native_integrity_payload_unchanged(self):
         svc = self._reload_export_modules()
         native_integrity = svc._load_wce_integrity_native()
@@ -357,12 +359,20 @@ class TestChatExportHtmlFormat(unittest.TestCase):
                     names = set(zf.namelist())
 
                     self.assertIn("index.html", names)
-                    css_asset = next((n for n in names if n.startswith("assets/_wce/c-") and n.endswith(".css")), "")
-                    js_asset = next((n for n in names if n.startswith("assets/_wce/r-") and n.endswith(".js")), "")
-                    integrity_asset = next((n for n in names if n.startswith("assets/_wce/i-") and n.endswith(".js")), "")
+                    # Fork: standalone exports are unsealed and use plain asset names.
+                    sealed = svc._export_sealing_enabled()
+                    if sealed:
+                        css_asset = next((n for n in names if n.startswith("assets/_wce/c-") and n.endswith(".css")), "")
+                        js_asset = next((n for n in names if n.startswith("assets/_wce/r-") and n.endswith(".js")), "")
+                        integrity_asset = next((n for n in names if n.startswith("assets/_wce/i-") and n.endswith(".js")), "")
+                        self.assertTrue(integrity_asset)
+                    else:
+                        css_asset, js_asset, integrity_asset = "assets/chat-export.css", "assets/chat-export.js", ""
+                        self.assertIn(css_asset, names)
+                        self.assertIn(js_asset, names)
+                        self.assertFalse([n for n in names if n.startswith(("assets/_wce/", "_integrity/"))])
                     self.assertTrue(css_asset)
                     self.assertTrue(js_asset)
-                    self.assertTrue(integrity_asset)
                     self.assertNotIn("assets/wechat-chat-export.css", names)
                     self.assertNotIn("assets/wechat-chat-export.js", names)
 
@@ -400,10 +410,14 @@ class TestChatExportHtmlFormat(unittest.TestCase):
                     self.assertNotIn('title="导出聊天记录"', html_text)
                     self.assertIn("搜索聊天记录", html_text)
                     self.assertIn('id="wceDateJumpInput"', html_text)
-                    self.assertIn('id="wceBrandAttribution"', html_text)
                     self.assertNotIn("校验</button>", html_text)
-                    self.assertIn(f"../../{integrity_asset}", html_text)
-                    self.assertIn("data-wce-sri=", html_text)
+                    if sealed:
+                        self.assertIn('id="wceBrandAttribution"', html_text)
+                        self.assertIn(f"../../{integrity_asset}", html_text)
+                        self.assertIn("data-wce-sri=", html_text)
+                    else:
+                        self.assertNotIn("data-wce-sri=", html_text)
+                        self.assertIn(f'src="../../{js_asset}"', html_text)
                     self.assertNotIn(" integrity=", html_text)
                     self.assertNotIn("朋友圈", html_text)
                     self.assertNotIn("年度总结", html_text)
@@ -425,11 +439,13 @@ class TestChatExportHtmlFormat(unittest.TestCase):
                     self.assertIn("wechat-voice-wrapper", html_text)
 
                     css_text = zf.read(css_asset).decode("utf-8", errors="ignore")
-                    self.assertIn("wechat-transfer-card", css_text)
-                    self.assertRegex(css_text, re.compile(r"\.wechat-voice-sent(?::|::)after"))
-                    self.assertRegex(css_text, re.compile(r"\.wechat-voice-received(?::|::)before"))
-                    self.assertIn(".wechat-voip-icon--video", css_text)
-                    self.assertIn(".wechat-voip-icon--mirrored", css_text)
+                    # Fork: unsealed exports take the message styles from the built UI bundle.
+                    if sealed or svc._resolve_ui_public_dir() is not None:
+                        self.assertIn("wechat-transfer-card", css_text)
+                        self.assertRegex(css_text, re.compile(r"\.wechat-voice-sent(?::|::)after"))
+                        self.assertRegex(css_text, re.compile(r"\.wechat-voice-received(?::|::)before"))
+                        self.assertIn(".wechat-voip-icon--video", css_text)
+                        self.assertIn(".wechat-voip-icon--mirrored", css_text)
                     self.assertNotIn("wechat-transfer-card[data-v-", css_text)
                     self.assertIn("@media(max-width:767px)", css_text)
                     self.assertIn('.wce-mobile-sessions-toggle:checked~.wce-session-panel', css_text)
@@ -442,17 +458,18 @@ class TestChatExportHtmlFormat(unittest.TestCase):
                     self.assertNotIn("bento-container", css_text)
 
                     js_text = zf.read(js_asset).decode("utf-8", errors="ignore")
-                    self.assertIn("Function", js_text)
-                    self.assertIn("atob", js_text)
                     self.assertNotIn("wceMobileToolsToggle", js_text)
-                    self.assertNotIn("wechat-voice-bubble", js_text)
-                    self.assertNotIn("voice-playing", js_text)
-                    self.assertNotIn("data-wce-quote-voice-btn", js_text)
+                    if sealed:
+                        self.assertIn("Function", js_text)
+                        self.assertIn("atob", js_text)
+                        self.assertNotIn("wechat-voice-bubble", js_text)
+                        self.assertNotIn("voice-playing", js_text)
+                        self.assertNotIn("data-wce-quote-voice-btn", js_text)
 
-                    integrity_text = zf.read(integrity_asset).decode("utf-8", errors="ignore")
-                    self.assertIn("__','WCE','_I", integrity_text)
-                    self.assertNotIn("manifest.json", integrity_text)
-                    self.assertNotIn("messages.html", integrity_text)
+                        integrity_text = zf.read(integrity_asset).decode("utf-8", errors="ignore")
+                        self.assertIn("__','WCE','_I", integrity_text)
+                        self.assertNotIn("manifest.json", integrity_text)
+                        self.assertNotIn("messages.html", integrity_text)
 
                     self.assertIn("assets/images/wechat/wechat-trans-icon1.png", names)
                     self.assertIn("assets/images/wechat/zip.png", names)
@@ -565,7 +582,10 @@ class TestChatExportHtmlFormat(unittest.TestCase):
                     transcript_start = html_text.index('class="wechat-voice-transcript', voice_bubble_start)
                     self.assertLess(voice_wrapper_start, voice_bubble_start)
                     self.assertLess(voice_bubble_start, transcript_start)
-                    css_path = next((n for n in names if n.startswith("assets/_wce/c-") and n.endswith(".css")), "")
+                    css_path = next(
+                        (n for n in names if (n.startswith("assets/_wce/c-") or n == "assets/chat-export.css") and n.endswith(".css")),
+                        "",
+                    )
                     self.assertTrue(css_path)
                     css_text = zf.read(css_path).decode("utf-8")
                     self.assertIn(".wechat-voice-transcript", css_text)

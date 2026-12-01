@@ -36,6 +36,7 @@ from .export_integrity import (
 )
 from .native_core_export import encrypt_export_file_and_remove_source, erase_export_content_key
 from .native_core_telemetry import record_product_event
+from .standalone_export import SNS_CSS_ASSET, link_stylesheet, sealing_enabled as _export_sealing_enabled
 from .xlsx_export import build_xlsx_workbook
 
 # Reuse wxemoji mapping and static asset copying from chat export.
@@ -2460,7 +2461,8 @@ class SnsExportManager:
                         prefer_thumb=True,
                     )
                     if not vid_arc:
-                        return ""
+                        # Fork: a missing original stays visible as a placeholder (counted in mediaMissing).
+                        return '<div class="mt-2"><div class="wse-media-missing">视频未导出</div></div>'
                     poster_attr = f' poster="{_esc_attr(poster_arc)}"' if poster_arc else ""
                     return (
                         '<div class="mt-2 max-w-[360px]">'
@@ -2479,7 +2481,7 @@ class SnsExportManager:
                     prefer_thumb=False,
                 )
                 if not img_arc:
-                    return ""
+                    return '<div class="mt-2"><div class="wse-media-missing">图片未导出</div></div>'
 
                 if is_live_photo(m0):
                     lp = m0.get("livePhoto") if isinstance(m0.get("livePhoto"), dict) else {}
@@ -2541,6 +2543,7 @@ class SnsExportManager:
                         prefer_thumb=True,
                     )
                     if not vid_arc:
+                        cells.append('<div class="wse-media-missing">视频未导出</div>')
                         continue
                     poster_attr = f' poster="{_esc_attr(poster_arc)}"' if poster_arc else ""
                     cells.append(
@@ -2559,6 +2562,7 @@ class SnsExportManager:
                     prefer_thumb=False,
                 )
                 if not img_arc:
+                    cells.append('<div class="wse-media-missing">图片未导出</div>')
                     continue
 
                 if is_live_photo(m):
@@ -2926,8 +2930,9 @@ class SnsExportManager:
                 html_assets: Optional[dict[str, str]] = None
                 if export_format == "html":
                     css_payload = export_css("sns")
-                    if output_mode == "folder":
-                        html_assets = {"cssPath": "assets/sns.css", "cssPayload": css_payload}
+                    # Fork: standalone ZIPs use the same plain stylesheet asset as folder mode (no runtime, unsealed).
+                    if output_mode == "folder" or not _export_sealing_enabled():
+                        html_assets = {"cssPath": SNS_CSS_ASSET, "cssPayload": css_payload}
                         zf.writestr(html_assets["cssPath"], html_assets["cssPayload"])
                         written.add(html_assets["cssPath"])
                     else:
@@ -3255,7 +3260,7 @@ class SnsExportManager:
                                 "",
                             ]
                         )
-                        if output_mode == "folder":
+                        if output_mode == "folder" or not _export_sealing_enabled():
                             stylesheet = f'<link rel="stylesheet" href="{_esc_attr((html_assets or {}).get("cssPath") or "assets/sns.css")}" />'
                             page_html = page_html.replace("</head>", stylesheet + "\n</head>", 1)
                         else:
@@ -3426,7 +3431,11 @@ class SnsExportManager:
                                 "",
                             ]
                         )
-                        index_html = protect_html_document_with_external_assets(index_html, html_assets or {})
+                        index_html = (
+                            protect_html_document_with_external_assets(index_html, html_assets or {})
+                            if _export_sealing_enabled()
+                            else link_stylesheet(index_html, SNS_CSS_ASSET)
+                        )
                         zf.writestr("index.html", index_html)
                         written.add("index.html")
                     else:
@@ -3438,7 +3447,8 @@ class SnsExportManager:
                                 f'<meta http-equiv="refresh" content="0; url={_esc_attr(only_page)}" />'
                                 "</head><body></body></html>"
                             )
-                            index_html = protect_html_document_with_external_assets(index_html, html_assets or {})
+                            if _export_sealing_enabled():
+                                index_html = protect_html_document_with_external_assets(index_html, html_assets or {})
                             zf.writestr("index.html", index_html)
                             written.add("index.html")
                 elif output_mode == "zip" and export_format == "json":
@@ -3530,7 +3540,9 @@ class SnsExportManager:
                     zf.writestr("export_report.json", json.dumps(report, ensure_ascii=False, indent=2))
                 except Exception:
                     pass
-                if export_format == "html" and output_mode == "zip":
+                if not _export_sealing_enabled():
+                    pass  # Fork: standalone mode writes the archive unsealed (no _integrity/ entries).
+                elif export_format == "html" and output_mode == "zip":
                     write_active_html_zip_integrity(zf, job.export_id, html_assets or {})
                 elif export_format != "html" and output_mode == "zip":
                     write_zip_integrity_sidecars(zf, job.export_id)

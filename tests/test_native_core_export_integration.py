@@ -33,6 +33,12 @@ from wechat_decrypt_tool.native_core_export import NativeSealedExportResult
 from wechat_decrypt_tool.routers import account_archive_export, chat_contacts, record_export
 
 
+@pytest.fixture(autouse=True)
+def _upstream_sealing_mode(monkeypatch):
+    # Fork: these tests cover upstream's native sealing/encryption path, which standalone mode does not use.
+    monkeypatch.setenv("WECHAT_TOOL_STANDALONE", "0")
+
+
 def _request(path: str) -> Request:
     return Request(
         {

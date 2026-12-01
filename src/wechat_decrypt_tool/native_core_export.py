@@ -25,6 +25,7 @@ from .native_core_client import (
     get_native_core_client,
     parse_native_encrypted_export_header,
 )
+from .standalone_export import check_encryption_allowed, sealing_enabled
 
 
 _DEFAULT_CHUNK_SIZE = 512 * 1024
@@ -85,6 +86,8 @@ def decode_export_content_key(
         if encoded:
             raise ValueError("content_key_base64 requires encrypt=true")
         return None
+    # Fork: WEC1 encryption runs in the closed native core, absent in standalone mode.
+    check_encryption_allowed(True)
     if not encoded:
         raise ValueError("content_key_base64 is required when encrypt=true")
     try:
@@ -127,6 +130,9 @@ def seal_export_manifest(
 ) -> NativeSealedExportResult:
     """Seal a canonical manifest with the mandatory native implementation."""
 
+    if not sealing_enabled():
+        # Fork: standalone mode never contacts the native core broker for export seals.
+        raise RuntimeError("standalone mode writes exports unsealed; native export sealing is not used.")
     payload = bytes(manifest)
     if not payload:
         raise ValueError("export manifest must not be empty")
@@ -309,6 +315,7 @@ def encrypt_export_file(
     源文件保持不变；发布和清理期间持续持有进程租约，优先复用现有 broker。
     """
 
+    check_encryption_allowed(True)
     source = Path(source_path).expanduser().resolve(strict=True)
     destination_value = (
         Path(output_path)

@@ -14,6 +14,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
+from .standalone_export import sealing_enabled
+
 
 STATE_FILE_NAME = ".wechat-chat-export.json"
 SCHEMA_VERSION = 1
@@ -117,7 +119,7 @@ def build_config(
     privacy_mode: bool,
     transcribe_voice: bool,
 ) -> dict[str, Any]:
-    return {
+    config = {
         "format": str(export_format or "").strip().lower(),
         "startTime": int(start_time) if start_time is not None else None,
         "endTime": int(end_time) if end_time is not None else None,
@@ -129,6 +131,11 @@ def build_config(
         "privacyMode": bool(privacy_mode),
         "transcribeVoice": bool(transcribe_voice),
     }
+    if config["format"] == "html" and not sealing_enabled():
+        # Fork: standalone HTML folders use the fork viewer and page format; a folder written by
+        # upstream's runtime must be rebuilt (reset) instead of being appended to.
+        config["htmlRuntime"] = "fork-standalone-1"
+    return config
 
 
 def config_fingerprint(config: dict[str, Any]) -> str:

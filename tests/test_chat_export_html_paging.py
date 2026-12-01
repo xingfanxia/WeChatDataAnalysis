@@ -9,6 +9,7 @@ import sys
 import unittest
 import zipfile
 import importlib
+import unittest.mock
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -235,6 +236,7 @@ class TestChatExportHtmlPaging(unittest.TestCase):
                 else:
                     os.environ["WECHAT_TOOL_DATA_DIR"] = prev_data
 
+    @unittest.mock.patch.dict(os.environ, {"WECHAT_TOOL_STANDALONE": "0"})  # fork: upstream sealing path only
     def test_paged_runtime_verifies_fragments_only_when_loaded(self):
         from wechat_decrypt_tool.export_integrity import load_wce_integrity_native
 
