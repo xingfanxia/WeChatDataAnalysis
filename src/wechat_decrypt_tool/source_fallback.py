@@ -40,15 +40,44 @@ def humanize_wcdb_failure(reason: Any) -> str:
     return raw[:240]
 
 
+def _standalone_sync_reason(account: Any) -> str | None:
+    """None outside standalone sync; else "" when synced data is fresh, or why not."""
+
+    from .standalone_sync.runtime import sync_owns_reads
+
+    if not sync_owns_reads():
+        return None
+    from .standalone_sync import STANDALONE_SYNC
+
+    return STANDALONE_SYNC.health_reason(str(account or "").strip() or None)
+
+
 def build_source_fallback_meta(
     *,
     requested_source: Any,
     active_source: Any,
     reason: Any = "",
     retry_after_seconds: Any = 0,
+    account: Any = None,
 ) -> dict[str, Any]:
     requested = _source_name(requested_source, "auto")
     active = _source_name(active_source, "decrypted")
+    standalone_reason = _standalone_sync_reason(account)
+    if standalone_reason is not None:
+        # Fork: in standalone mode the synced sqlite *is* the live source, so a
+        # native-core reason is irrelevant; only a stalled sync is worth a warning.
+        stale = bool(active == "decrypted" and standalone_reason)
+        return {
+            "sourceRequested": requested,
+            "sourceFallback": stale,
+            "sourceFallbackReason": standalone_reason if stale else "",
+            "sourceFallbackMessage": (
+                f"实时同步暂时不可用：{standalone_reason}。当前显示最近一次同步的数据，恢复后会自动更新。"
+                if stale
+                else ""
+            ),
+            "sourceFallbackRetryAfterSeconds": 0,
+        }
     raw_reason = str(reason or "").strip()
     try:
         retry_after = max(0, int(retry_after_seconds or 0))

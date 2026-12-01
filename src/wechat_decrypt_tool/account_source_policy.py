@@ -29,6 +29,11 @@ def source_metadata_prefers_decrypted_snapshot(value: Any) -> bool:
 
 def account_prefers_decrypted_snapshot(account_dir: Path) -> bool:
     account_path = Path(account_dir)
+    from .standalone_sync.runtime import sync_owns_reads
+
+    if sync_owns_reads():
+        # Fork: the synced sqlite is the live source; never reach for the native core.
+        return (account_path / "session.db").is_file() and (account_path / "contact.db").is_file()
     if not source_metadata_prefers_decrypted_snapshot(
         load_account_source_metadata(account_path)
     ):

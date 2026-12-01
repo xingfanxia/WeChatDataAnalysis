@@ -17,6 +17,7 @@ from ..chat_helpers import (
     _resolve_account_dir,
 )
 from ..path_fix import PathFixRoute
+from ..standalone_sync import STANDALONE_SYNC, sync_owns_reads
 from ..wcdb_realtime import (
     WCDB_REALTIME,
     get_display_names as _wcdb_get_display_names,
@@ -27,6 +28,10 @@ router = APIRouter(route_class=PathFixRoute)
 
 _DEFAULT_INTERVAL_MS = 5
 _MESSAGE_PAGE_SIZE = 500
+# Standalone streams end after this long; EventSource reconnects on its own.
+# Without a bound, an open tab keeps a stopping server (and its sync lock)
+# alive, because uvicorn waits for streaming responses before shutting down.
+_STANDALONE_STREAM_SECONDS = 300.0
 
 
 def _message_local_id(message: Any) -> int:
@@ -121,7 +126,7 @@ def _conversation_metadata(
     )
     local_name = _pick_display_name(contact_row, conversation_id)
     native_name = ""
-    if conversation_id.endswith("@chatroom") or local_name == conversation_id:
+    if connection is not None and (conversation_id.endswith("@chatroom") or local_name == conversation_id):
         try:
             with connection.lock:
                 native_name = str(
@@ -156,6 +161,7 @@ async def _message_page(
     username: str,
     limit: int,
     offset: int,
+    source: str = "realtime",
 ) -> dict[str, Any]:
     # Import lazily to avoid an import cycle with the existing chat router.
     from .chat import list_chat_messages
@@ -172,10 +178,10 @@ async def _message_page(
         filter_mode=None,
         scan_offset=0,
         scan_limit=limit,
-        source="realtime",
+        source=source,
     )
-    if str(result.get("source") or "").strip().lower() != "realtime":
-        raise RuntimeError("realtime message source is unavailable")
+    if str(result.get("source") or "").strip().lower() != source:
+        raise RuntimeError(f"{source} message source is unavailable")
     return result
 
 
@@ -289,6 +295,18 @@ async def stream_chat_realtime_messages(
         except (TypeError, ValueError):
             last_event_local_id = 0
         since_local_id = max(since_local_id, last_event_local_id)
+
+    if sync_owns_reads():
+        # Fork: standalone sync pushes "new rows" events; no native connection.
+        return _sse_response(
+            _standalone_message_events(
+                request,
+                account_dir=account_dir,
+                username=username_norm,
+                include_sent=bool(include_sent),
+                interval_ms=interval_ms,
+            )
+        )
 
     try:
         connection = await asyncio.to_thread(WCDB_REALTIME.ensure_connected, account_dir)
@@ -442,8 +460,12 @@ async def stream_chat_realtime_messages(
             # closed per client stream; closing it here would break other users.
             pass
 
+    return _sse_response(gen())
+
+
+def _sse_response(body: Any) -> StreamingResponse:
     return StreamingResponse(
-        gen(),
+        body,
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
@@ -451,3 +473,112 @@ async def stream_chat_realtime_messages(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+def _message_in_range(message: dict[str, Any], event: dict[str, Any]) -> bool:
+    """Does a message dict (id `<db stem>:<table>:<local id>`) belong to a sync event's new rows?"""
+
+    parts = str(message.get("id") or "").split(":")
+    if len(parts) != 3:
+        return False
+    db_stem = str(event.get("database") or "").rsplit(".", 1)[0]
+    local_id = _message_local_id(message)
+    return (
+        parts[0] == db_stem
+        and parts[1].lower() == str(event.get("table") or "").lower()
+        and int(event.get("fromLocalId") or 0) < local_id <= int(event.get("toLocalId") or 0)
+    )
+
+
+async def _standalone_message_events(
+    request: Request,
+    *,
+    account_dir: Path,
+    username: Optional[str],
+    include_sent: bool,
+    interval_ms: int,
+):
+    """SSE body for standalone mode: re-emit synced rows as native-style message events."""
+
+    account_name = account_dir.name
+    loop = asyncio.get_running_loop()
+    token, queue = STANDALONE_SYNC.events.subscribe_queue(
+        loop, account=account_name, types={"messages", "sessions"}
+    )
+    try:
+        ready = {
+            "type": "ready",
+            "account": account_name,
+            "username": username,
+            "mode": "incoming" if not include_sent else "all",
+            "source": "standalone_sync",
+            "cursor": None,
+            "conversationCount": 0,
+            "intervalMs": interval_ms,
+            "ts": int(time.time() * 1000),
+        }
+        if username:
+            ready.update(await asyncio.to_thread(_conversation_metadata, account_dir, None, username))
+        yield _sse_data(ready)
+        pushed_at: dict[str, float] = {}  # conversations that just got a message frame
+        deadline = time.monotonic() + _STANDALONE_STREAM_SECONDS
+        while time.monotonic() < deadline:
+            try:
+                event = await asyncio.wait_for(queue.get(), timeout=min(15.0, max(0.1, deadline - time.monotonic())))
+            except asyncio.TimeoutError:
+                if await request.is_disconnected():
+                    break
+                yield ": ping\n\n"
+                continue
+            if await request.is_disconnected():
+                break
+            if event.get("catchUp"):
+                continue  # startup catch-up: clients load fresh pages themselves
+            if event.get("type") == "sessions":
+                for name in event.get("usernames") or []:
+                    if (username and name != username) or time.monotonic() - pushed_at.get(name, -60.0) < 5.0:
+                        continue  # a message frame already makes the UI refresh this conversation
+                    metadata = await asyncio.to_thread(_conversation_metadata, account_dir, None, name)
+                    yield _sse_data(
+                        {"type": "conversation_updated", "account": account_name, "username": name,
+                         "ts": int(time.time() * 1000), **metadata}
+                    )
+                continue
+            name = str(event.get("username") or "")
+            if not name or (username and name != username):
+                continue
+            try:
+                page = await _message_page(
+                    request,
+                    account=account_name,
+                    username=name,
+                    limit=min(_MESSAGE_PAGE_SIZE, int(event.get("count") or 0) + 20),
+                    offset=0,
+                    source="decrypted",
+                )
+            except Exception:
+                yield _sse_data({"type": "error", "code": "standalone_read_failed", "retryAfterMs": 1000,
+                                 "ts": int(time.time() * 1000)})
+                continue
+            fresh = [m for m in page.get("messages") or [] if isinstance(m, dict) and _message_in_range(m, event)]
+            metadata = await asyncio.to_thread(_conversation_metadata, account_dir, None, name)
+            for message in sorted(fresh, key=_message_local_id):
+                if not include_sent and bool(message.get("isSent")):
+                    continue
+                local_id = _message_local_id(message)
+                pushed_at[name] = time.monotonic()
+                yield _sse_data(
+                    {
+                        "type": "message",
+                        "account": account_name,
+                        "username": name,
+                        "received": not bool(message.get("isSent")),
+                        "cursor": local_id,
+                        "ts": int(time.time() * 1000),
+                        "message": message,
+                        **metadata,
+                    },
+                    event_id=f"{account_name}:{name}:{message.get('id')}",
+                )
+    finally:
+        STANDALONE_SYNC.events.unsubscribe(token)

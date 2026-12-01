@@ -183,6 +183,11 @@ class ChatRealtimeAutoSyncService:
         if not self._enabled:
             logger.info("[realtime-autosync] disabled (set WECHAT_TOOL_REALTIME_AUTOSYNC=1 to enable)")
             return
+        from .standalone_sync.runtime import sync_owns_reads
+
+        if sync_owns_reads():
+            logger.info("[realtime-autosync] not used in standalone mode (standalone_sync keeps sqlite fresh)")
+            return
 
         with self._mu:
             if self._thread is not None and self._thread.is_alive():

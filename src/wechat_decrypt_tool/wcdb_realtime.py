@@ -80,6 +80,16 @@ def _native_core_mode_value() -> str:
     return native_core_mode().value
 
 
+def _standalone_sync_owns_reads() -> bool:
+    # Fork: in standalone mode the closed native core is never loaded.
+    from .standalone_sync.runtime import sync_owns_reads
+
+    return sync_owns_reads()
+
+
+_STANDALONE_ERROR = "Native core is not used in standalone mode; reads use the synced sqlite databases."
+
+
 def _is_native_core_handle(handle: int) -> bool:
     return native_core_realtime.is_native_core_handle(handle)
 
@@ -451,6 +461,8 @@ class WCDBRealtimeManager:
         account = str(account_path.name)
         key_item = get_account_keys_from_store(account)
         key_hex = str((key_item or {}).get("db_key") or "").strip()
+        if _standalone_sync_owns_reads():
+            return self._standalone_status(account_path, key_hex)
 
         db_storage_dir: Path | None = None
         session_db_path: Path | None = None
@@ -504,6 +516,34 @@ class WCDBRealtimeManager:
             ),
         }
 
+    def _standalone_status(self, account_path: Path, key_hex: str) -> dict[str, Any]:
+        """Status without probing for native components (standalone mode)."""
+
+        account = str(account_path.name)
+        db_storage_dir: Path | None = None
+        session_db_path: Path | None = None
+        try:
+            db_storage_dir = _resolve_account_db_storage_dir(account_path)
+            if db_storage_dir is not None:
+                session_db_path = _resolve_session_db_path(db_storage_dir)
+        except Exception:
+            pass
+        return {
+            "account": account,
+            "standalone": True,
+            "dll_present": False,
+            "native_core": False,
+            "key_present": bool(re.fullmatch(r"[0-9a-fA-F]{64}", key_hex)),
+            "native_wxid": _derive_native_wxid(account, db_storage_dir),
+            "db_storage_dir": str(db_storage_dir) if db_storage_dir else "",
+            "session_db_path": str(session_db_path) if session_db_path else "",
+            "connected": False,
+            "error": "",
+            "recent_failure": False,
+            "failure_reason": "",
+            "retry_after_seconds": 0,
+        }
+
     def invalidate_runtime(self, *, reason: str = "") -> None:
         with self._mu:
             connections = self._unique_connections(list(self._conns.values()))
@@ -541,6 +581,8 @@ class WCDBRealtimeManager:
         key_hex: Optional[str] = None,
         timeout: float = 5.0,
     ) -> WCDBRealtimeConnection:
+        if _standalone_sync_owns_reads():
+            raise WCDBRealtimeError(_STANDALONE_ERROR)
         account_path = Path(account_dir)
         account = str(account_path.name)
         deadline = time.monotonic() + max(0.0, float(timeout))
@@ -769,6 +811,8 @@ class WCDBRealtimeManager:
             )
 
     def start_background_prime(self) -> None:
+        if _standalone_sync_owns_reads():
+            return
         enabled = str(
             os.environ.get("WECHAT_TOOL_NATIVE_CORE_BACKGROUND_PRIME", "1") or ""
         ).strip().lower()

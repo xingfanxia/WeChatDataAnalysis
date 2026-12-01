@@ -20,7 +20,11 @@ from ..account_identity import (
     resolve_account_self_rowid,
     resolve_account_self_username,
 )
-from ..account_source_policy import account_prefers_decrypted_snapshot
+from ..account_source_policy import (
+    account_prefers_decrypted_snapshot,
+    load_account_source_metadata,
+    source_metadata_prefers_decrypted_snapshot,
+)
 from ..logging_config import get_logger
 from ..chat_search_index import (
     get_chat_search_index_db_path,
@@ -98,6 +102,7 @@ from ..session_last_message import (
 from ..sns_realtime_autosync import SNS_REALTIME_AUTOSYNC
 from ..sqlite_diagnostics import collect_sqlite_diagnostics, format_sqlite_diagnostics
 from ..source_fallback import build_source_fallback_meta
+from ..standalone_sync import STANDALONE_SYNC, sync_owns_reads
 from .chat_contacts import _load_enterprise_contact_info
 from ..wcdb_realtime import (
     WCDBRealtimeError,
@@ -735,6 +740,7 @@ def _chat_source_fallback_meta(
         active_source=active_source,
         reason=reason,
         retry_after_seconds=retry_after_seconds,
+        account=account_dir.name,
     )
 
 
@@ -850,6 +856,11 @@ def _scan_db_storage_mtime_ns(db_storage_dir: Path, *, scope: str = "all") -> in
 async def get_chat_realtime_status(account: Optional[str] = None):
     """检查实时模式前置条件，并实际打开 WCDB 账号连接。"""
     account_dir = _resolve_account_dir(account)
+    if sync_owns_reads() and not source_metadata_prefers_decrypted_snapshot(
+        load_account_source_metadata(account_dir)
+    ):
+        # Fork: standalone sync keeps the sqlite live; report its health instead.
+        return STANDALONE_SYNC.realtime_status(account_dir)
     if account_prefers_decrypted_snapshot(account_dir):
         return {
             "status": "success",
@@ -4425,6 +4436,7 @@ def _chat_account_context_public(
         active_source=active_source,
         reason=fallback_reason if fallback_active else "",
         retry_after_seconds=realtime_status.get("retry_after_seconds", 0),
+        account=ctx.name,
     )
 
     return {

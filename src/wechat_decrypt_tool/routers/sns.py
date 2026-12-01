@@ -2004,6 +2004,13 @@ def sync_sns_realtime_timeline_latest(
         )
         return result
 
+    from ..standalone_sync import STANDALONE_SYNC, sync_owns_reads
+
+    if sync_owns_reads():
+        # Fork: sns.db is a synced copy of WeChat's live database; sync now.
+        STANDALONE_SYNC.run_now(account_dir.name, wait=True, timeout=30.0)
+        return _sync_response({"status": "ok", "scanned": 0, "source": "standalone_sync"})
+
     # If there is no local decrypted sns.db yet, force a first-time materialization.
     try:
         if not (account_dir / "sns.db").exists():
@@ -4029,33 +4036,34 @@ async def get_sns_media(
 
 @router.get("/api/sns/article_thumb", summary="提取公众号文章封面图")
 async def proxy_article_thumb(url: str):
+    # Fork: both fetches go through safe_fetch (public addresses only, every
+    # redirect re-checked, IP pinned) and only a decodable raster image is
+    # returned, typed by what decoded. The page URL comes from post content.
+    from .. import safe_fetch
+
     u = str(url or "").strip()
     if not u.startswith("http"):
         raise HTTPException(status_code=400, detail="Invalid URL")
 
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
     try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
-            resp = await client.get(u, headers=headers)
-            resp.raise_for_status()
-            html_text = resp.text
+        page = await safe_fetch.fetch_public_async(u, headers=headers, timeout=10.0, max_bytes=3 * 1024 * 1024)
+        if page.status_code >= 400:
+            raise safe_fetch.FetchHTTPError(page.status_code)
+        html_text = page.content.decode("utf-8", errors="replace")
 
-            match = re.search(r'["\'](https?://[^"\']*?mmbiz_[a-zA-Z]+[^"\']*?)["\']', html_text)
+        match = re.search(r'["\'](https?://[^"\']*?mmbiz_[a-zA-Z]+[^"\']*?)["\']', html_text)
+        if not match:
+            raise HTTPException(status_code=404, detail="未在 HTML 中找到图片 URL")
 
-            if not match:
-                raise HTTPException(status_code=404, detail="未在 HTML 中找到图片 URL")
-
-            img_url = match.group(1)
-            img_url = html.unescape(img_url).replace("&amp;", "&")
-
-            img_resp = await client.get(img_url, headers=headers)
-            img_resp.raise_for_status()
-
-            return Response(
-                content=img_resp.content,
-                media_type=img_resp.headers.get("Content-Type", "image/jpeg")
-            )
-
+        img_url = html.unescape(match.group(1)).replace("&amp;", "&")
+        img = await safe_fetch.fetch_public_async(img_url, headers=headers, timeout=10.0, max_bytes=10 * 1024 * 1024)
+        if img.status_code >= 400:
+            raise safe_fetch.FetchHTTPError(img.status_code)
+        payload, media_type = safe_fetch.raster_image(img.content)
+        return Response(content=payload, media_type=media_type, headers=dict(safe_fetch.PROXY_RESPONSE_HEADERS))
+    except HTTPException:
+        raise
     except Exception as e:
         logger.warning(
             "[sns] article thumbnail failed urlIdentity=%s errorType=%s",

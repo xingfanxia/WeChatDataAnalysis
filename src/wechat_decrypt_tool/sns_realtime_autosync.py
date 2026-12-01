@@ -200,6 +200,17 @@ class SnsRealtimeAutoSyncService:
         except Exception:
             return {"available": False, "code": "account_not_found", "message": "账号不存在"}
 
+        from .standalone_sync.runtime import sync_owns_reads
+
+        if sync_owns_reads():
+            # Fork: standalone sync watches WeChat and publishes "change" events
+            # here through publish_external_event; no WCDB watcher of our own.
+            with self._mu:
+                state = self._states.setdefault(account, _AccountState())
+                state.watcher_available = True
+                state.watcher_error = ""
+            return {"available": True, "mode": "standalone_sync"}
+
         info = WCDB_REALTIME.get_status(account_dir)
         available = bool(info.get("dll_present") and info.get("key_present") and info.get("db_storage_dir"))
         if not available:
