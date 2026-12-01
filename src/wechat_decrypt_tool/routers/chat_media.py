@@ -13,7 +13,8 @@ import time
 import re
 from pathlib import Path
 from typing import Any, Literal, Optional
-from urllib.parse import urlparse
+import socket
+from urllib.parse import urljoin, urlparse
 
 import requests
 from fastapi import APIRouter, HTTPException, Request
@@ -2026,6 +2027,45 @@ def _is_safe_http_url(url: str) -> bool:
     return True
 
 
+def _is_public_http_destination(url: str) -> bool:
+    """Fork: `_is_safe_http_url` plus DNS: every resolved address must be public."""
+    if not _is_safe_http_url(url):
+        return False
+    host = (urlparse(url).hostname or "").strip()
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError:
+        # Unresolvable here means the HTTP client cannot connect either.
+        return True
+    for info in infos:
+        try:
+            ip = ipaddress.ip_address(str(info[4][0]).split("%", 1)[0])
+        except ValueError:
+            return False
+        if not ip.is_global or ip.is_multicast:
+            return False
+    return True
+
+
+def _guarded_request(method: str, url: str, *, max_redirects: int = 5, **kwargs: Any) -> requests.Response:
+    """Fork: follow redirects manually, refusing loopback/private/link-local hops (SSRF guard)."""
+    current = str(url or "").strip()
+    kwargs.pop("allow_redirects", None)
+    for _ in range(max_redirects + 1):
+        if not _is_public_http_destination(current):
+            raise ValueError("Blocked non-public destination.")
+        fetch = requests.head if method == "HEAD" else requests.get
+        r = fetch(current, allow_redirects=False, **kwargs)
+        location = str((r.headers or {}).get("location") or "").strip() if getattr(r, "is_redirect", False) else ""
+        if not location:
+            return r
+        r.close()
+        if r.status_code == 303:
+            method = "GET"
+        current = urljoin(current, location)
+    raise ValueError("Too many redirects.")
+
+
 def _detect_media_type_and_ext(data: bytes) -> tuple[bytes, str, str]:
     payload = data
     media_type = "application/octet-stream"
@@ -2283,7 +2323,7 @@ def _resolve_final_url_for_favicon(page_url: str) -> str:
 
     # Prefer HEAD (no body). Some hosts reject HEAD; fall back to GET+stream.
     try:
-        r = requests.head(u, headers=headers, timeout=10, allow_redirects=True)
+        r = _guarded_request("HEAD", u, headers=headers, timeout=10)
         try:
             final = str(getattr(r, "url", "") or "").strip()
             return final or u
@@ -2296,7 +2336,7 @@ def _resolve_final_url_for_favicon(page_url: str) -> str:
         pass
 
     try:
-        r = requests.get(u, headers=headers, timeout=10, allow_redirects=True, stream=True)
+        r = _guarded_request("GET", u, headers=headers, timeout=10, stream=True)
         try:
             final = str(getattr(r, "url", "") or "").strip()
             return final or u
@@ -2352,7 +2392,7 @@ async def get_favicon(url: str):
         }
         r = None
         try:
-            r = requests.get(source_url, headers=headers, timeout=20, stream=True, allow_redirects=True)
+            r = _guarded_request("GET", source_url, headers=headers, timeout=20, stream=True)
             if int(getattr(r, "status_code", 0) or 0) != 200:
                 continue
 
@@ -2691,6 +2731,9 @@ async def get_chat_image(
         if not server_id:
             return None
         if not fetch_remote and not cdn_image_service.is_cdn_download_enabled():
+            return None
+        if not cdn_image_service.standalone_implicit_download_allowed(account_dir.name):
+            # Fork: standalone mode contacts WxCDN only after an explicit opt-in.
             return None
         try:
             cdn_info = await asyncio.to_thread(

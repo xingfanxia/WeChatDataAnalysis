@@ -4,4 +4,14 @@ Each module registers tools with `@tool(...)` from `..registry`. Add new
 modules to the import list below.
 """
 
-from . import sessions  # noqa: F401
+from . import (  # noqa: F401
+    actions,
+    contacts,
+    media,
+    messages,
+    moments,
+    records,
+    search,
+    sessions,
+    stats,
+)

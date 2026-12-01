@@ -33,6 +33,7 @@ dependencies = [
     # macOS 固定使用同时提供 Apple Silicon / Intel、macOS 13+ wheel 的 CPU 版本。
     "onnxruntime==1.23.2; sys_platform == 'darwin'",
     "tokenizers==0.23.1",
+    "mcp>=2.3.0",
 ]
 
 [project.optional-dependencies]

@@ -260,6 +260,11 @@
             </button>
           </section>
 
+          <section ref="agentSectionRef">
+            <div class="mb-2.5 text-[12px] font-bold tracking-widest text-[var(--app-text-muted)]">接口与 MCP</div>
+            <AgentAccessSettings />
+          </section>
+
           <section ref="voiceSectionRef">
             <div class="mb-2.5 text-[12px] font-bold tracking-widest text-[var(--app-text-muted)]">语音转文字</div>
             <div class="divide-y divide-[var(--app-border-soft)] overflow-hidden rounded-[10px] border border-[var(--app-border)] bg-[var(--app-surface-bg)]">
@@ -704,6 +709,7 @@ const { openDialog: openAdvancedFeaturesDialog } = useAdvancedFeaturesDialog()
 const settingNavItems = [
   { key: 'desktop', label: '桌面行为', hint: '启动 / 关闭 / 端口' },
   { key: 'ai', label: 'AI 助手', hint: '高级版功能' },
+  { key: 'agent', label: '接口与 MCP', hint: 'MCP 地址 / 访问令牌' },
   { key: 'voice', label: '语音转文字', hint: 'CPU / NVIDIA GPU' },
   { key: 'keys', label: '数据库与密钥', hint: '密钥查看 / 复制' },
   { key: 'startup', label: '启动偏好', hint: '默认页面' },
@@ -718,6 +724,7 @@ const desktopSectionRef = ref(null)
 const desktopLogFileRef = ref(null)
 const voiceSectionRef = ref(null)
 const aiSectionRef = ref(null)
+const agentSectionRef = ref(null)
 const keysSectionRef = ref(null)
 const startupSectionRef = ref(null)
 const mediaSectionRef = ref(null)
@@ -963,6 +970,7 @@ const refreshDesktopOutputDirProgress = async () => {
 const sectionElements = computed(() => [
   { key: 'desktop', el: desktopSectionRef.value },
   { key: 'ai', el: aiSectionRef.value },
+  { key: 'agent', el: agentSectionRef.value },
   { key: 'voice', el: voiceSectionRef.value },
   { key: 'keys', el: keysSectionRef.value },
   { key: 'startup', el: startupSectionRef.value },

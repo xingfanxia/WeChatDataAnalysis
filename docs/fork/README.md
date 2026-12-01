@@ -36,12 +36,20 @@ MCP 客户端 ──► /mcp ─────────┐
 
 ## 访问控制
 
-聊天记录是隐私数据，接口默认只监听本机。
+聊天记录是隐私数据，接口只监听本机。上游原本没有任何鉴权，且跨域设置为允许任意来源。
 
-- `/mcp` 和来自非本机的所有 `/api` 请求必须带 API Token（`Authorization: Bearer <token>`，也接受 `X-MCP-Token`）。
-- Token 首次启动时生成，存在 `output/agent_access.json`（权限 0600）；可用环境变量 `WECHAT_TOOL_MCP_TOKEN` 指定。
-- 本机网页界面不需要 Token，但请求的 `Origin` 和 `Host` 必须是本机地址，防止其他网站通过浏览器读取本机接口。
-- 局域网访问默认关闭，需在设置里手动开启。
+- **API Token 只能用于 `/mcp`**（`Authorization: Bearer <token>`，也接受 `X-MCP-Token`）。它不能读原始密钥、改设置、导入数据或触发桌面操作。
+- Token 首次启动时生成，存在 `output/agent_access.json`（创建时即为 0600）；可用环境变量 `WECHAT_TOOL_MCP_TOKEN` 指定。
+- **非本机的请求只能访问 `/mcp`**，且必须带 Token；其余 `/api` 一律拒绝，即使进程被绑到了 `0.0.0.0`。
+- 本机网页界面不需要 Token，但每个请求都要来自可信的界面：`Host` 与服务地址一致；带 `Origin` 时必须精确匹配；`Sec-Fetch-Site` 为跨站的请求（包括图片、导航、SSE 这类不受 CORS 约束的）一律拒绝。
+- 进程内的工具调用用 ASGI scope 标记识别，网络请求无法伪造。
+- 给 agent 的导出工具不含账号归档（里面有密钥文件），导出目录由服务端生成。
+
+**信任假设**：同一系统账号下的本机进程、以及有权读取页面内容的浏览器扩展，可以像界面一样读到数据。这一点不设防。
+
+**远程 agent 怎么接**：不提供局域网模式。远程访问走你自己开的加密隧道（`tailscale serve`、`ssh -L`、cloudflared）到本机端口，并在设置里把隧道域名加入「`/mcp` 额外允许的 Host」。这样暴露的只有 MCP。
+
+设计经过一轮独立评审（2026-12-02）。原方案是「Token 可访问全部远程接口 + 局域网模式用 Cookie 登录」，评审指出：同一枚 Token 能通过 REST 接口读到数据库密钥、能让导出写到任意目录；明文局域网会暴露 Token 和 Cookie。因此收窄为上面的规则，局域网界面模式不做。以后要做局域网界面，前提是 HTTPS 和独立的短期会话。
 
 ## 做不了的部分
 
@@ -49,4 +57,6 @@ MCP 客户端 ──► /mcp ─────────┐
 
 ## 运行
 
-见仓库根目录 `AGENTS.md` 的 Working here。
+- 日常使用（后台服务 + 浏览器，或桌面应用）、搬数据、合并上游：[running.md](running.md)。
+- 外连情况、哪些请求在独立模式下被关掉：[network-audit.md](network-audit.md)。
+- 开发：见仓库根目录 `AGENTS.md` 的 Working here。

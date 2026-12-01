@@ -13,7 +13,12 @@ const readStoredAgreement = () => {
   }
 }
 
+// Fork: single-owner self-use build. The first-use agreement page and its
+// forced reading countdown are skipped, so every caller sees "accepted".
+const FIRST_USE_AGREEMENT_REQUIRED = false
+
 export const isFirstUseAgreementAccepted = () => {
+  if (!FIRST_USE_AGREEMENT_REQUIRED) return true
   if (acceptedForCurrentSession) return true
   const stored = readStoredAgreement()
   const accepted = stored?.version === FIRST_USE_AGREEMENT_VERSION && Boolean(stored?.acceptedAt)

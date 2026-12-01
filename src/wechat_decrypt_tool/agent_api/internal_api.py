@@ -2,20 +2,50 @@
 
 Agent tools reuse the existing `/api/...` handlers (message parsing, search,
 moments, favorites, ...) instead of re-reading sqlite. Requests go through the
-ASGI app directly, so no socket is involved, and carry a process-local secret
-that `access_control` accepts in place of an API token.
+ASGI app directly, so no socket is involved. The app is wrapped so every such
+request carries `scope[INTERNAL_SCOPE_KEY] = INTERNAL_MARKER`, an object that
+exists only in this process; `access_control` trusts a request by identity
+with that object. A network client can send any header but cannot set an ASGI
+scope key, so the marker cannot be forged from outside.
 """
 
 from __future__ import annotations
 
-import secrets
 from typing import Any, Optional
 
 import httpx
 
-INTERNAL_HEADER = "x-wechat-tool-internal"
-# Regenerated on every start; never written to disk or returned by any route.
-INTERNAL_SECRET = secrets.token_urlsafe(32)
+INTERNAL_SCOPE_KEY = "wechat_tool.internal"
+
+
+class _InternalMarker:
+    __slots__ = ()
+
+    def __repr__(self) -> str:  # pragma: no cover - debugging aid
+        return "<in-process request>"
+
+
+# Compared by identity (`is`), never by value.
+INTERNAL_MARKER = _InternalMarker()
+
+
+def is_internal_scope(scope: Any) -> bool:
+    try:
+        return scope.get(INTERNAL_SCOPE_KEY) is INTERNAL_MARKER
+    except AttributeError:
+        return False
+
+
+class _MarkInternal:
+    """ASGI wrapper that tags every request it forwards as in-process."""
+
+    def __init__(self, app: Any):
+        self.app = app
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        scope = dict(scope)
+        scope[INTERNAL_SCOPE_KEY] = INTERNAL_MARKER
+        await self.app(scope, receive, send)
 
 
 class InternalApiError(Exception):
@@ -48,9 +78,8 @@ class InternalApi:
 
             app = backend_app
         return httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 0)),
+            transport=httpx.ASGITransport(app=_MarkInternal(app), client=("127.0.0.1", 0)),
             base_url="http://127.0.0.1",
-            headers={INTERNAL_HEADER: INTERNAL_SECRET},
             timeout=self._timeout,
         )
 

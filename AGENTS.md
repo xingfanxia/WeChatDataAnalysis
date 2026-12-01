@@ -31,10 +31,12 @@ Fork code lives in new modules so upstream merges stay small:
 | `src/wechat_decrypt_tool/standalone.py` | `is_standalone()` switch (default on) |
 | `src/wechat_decrypt_tool/standalone_sync/` | keeps decrypted sqlite fresh from the live encrypted databases |
 | `src/wechat_decrypt_tool/agent_api/` | tool registry shared by MCP and the assistant; tools in `agent_api/tools/` |
-| `src/wechat_decrypt_tool/access_control.py`, `routers/access.py` | API token, origin/host checks, LAN mode |
+| `src/wechat_decrypt_tool/access_control.py`, `routers/access.py` | API token (MCP only), per-request Host/Origin/Fetch-Metadata checks (`docs/fork/agent-access.md`) |
 | `src/wechat_decrypt_tool/routers/mcp.py` | MCP endpoint |
 | `src/wechat_decrypt_tool/ai/`, `routers/ai.py` | AI assistant backend |
 | `frontend/pages/ai.vue`, `frontend/components/ai/` | AI assistant UI |
+| `desktop/src/fork-standalone.cjs`, `desktop/electron-builder.fork.cjs` | desktop shell in standalone mode (own identity, no native core/updater) and its build config |
+| `tools/fork/` | service, LaunchAgent and desktop build scripts (`docs/fork/running.md`) |
 | `docs/fork/` | fork documentation |
 
 Edits to upstream files should be minimal and local (a call into fork code),
@@ -45,6 +47,9 @@ not rewrites.
 - Backend: `uv sync --no-editable`, then `WECHAT_TOOL_PORT=<port> uv run --no-sync main.py`.
   Port `10392` belongs to the installed wuuud app; use another one.
 - Frontend: `cd frontend && npm ci && NUXT_PUBLIC_API_BASE=http://127.0.0.1:<port>/api npm run dev`.
+  A dev frontend on another port is cross-origin: start the backend with
+  `WECHAT_TOOL_UI_ORIGINS=http://localhost:<fe-port>,http://127.0.0.1:<fe-port>` or its requests get 403.
+  No dev origin is allowed by default (other projects' dev servers also use port 3000).
 - Checks: `uv run --no-sync pytest tests/<file>` for the area you changed;
   `cd frontend && npm test` for frontend logic. This is a self-use tool: run the
   focused check that covers the change, not the whole suite.
