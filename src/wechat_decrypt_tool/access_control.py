@@ -4,22 +4,35 @@ Rules (docs/fork/README.md, 访问控制; docs/fork/agent-access.md):
 
 - In-process requests from `InternalApi` carry an ASGI scope marker that a
   network client cannot set; they are always allowed.
-- `/mcp` is the only route reachable from another machine, and the API token
-  is required on every request to it, from anywhere. Its `Host` must be a
-  loopback name or one of the "extra allowed hosts" (tunnel host names). A
-  present `Origin` must be the request's own origin or allowlisted.
+- Headers are read from the raw ASGI list. A missing or repeated `Host`, a
+  repeated `Origin`, or a malformed Host/Origin is rejected. Host names with a
+  trailing dot are malformed (one policy for loopback names and MCP hosts).
+- `/mcp` (exact path) is the only route reachable from another machine, and the
+  API token is required on every request to it, from anywhere. Its `Host` must
+  be a loopback name or one of the "extra allowed hosts" (tunnel host names).
+  A present `Origin` must be the request's own origin or allowlisted. A CORS
+  preflight from an allowlisted Origin is answered without the token.
 - The token authorises `/mcp` only. Every other route is served to loopback
   peers in a trusted UI context, judged per request, and to nobody else:
+  * no forwarding headers (`Forwarded`, `X-Forwarded-*`, `X-Real-IP`,
+    `CF-Connecting-IP`, `Tailscale-User-*`, ...): a proxied request is not a
+    local UI request. One narrow exception, for the Nuxt dev proxy: when
+    `WECHAT_TOOL_UI_ORIGINS` is set, a request whose only forwarding headers are
+    `X-Forwarded-For` (a single loopback address), `-Port` and `-Proto`, and
+    whose Origin or Referer is an allowlisted origin, is treated as local;
   * `Host` is a loopback name with the port this connection was accepted on;
   * a present `Origin` equals the served origin or is in `WECHAT_TOOL_UI_ORIGINS`
-    (the literal `null` never is);
-  * `Sec-Fetch-Site: cross-site|same-site` is rejected unless the Origin (or,
-    for no-CORS requests without Origin, the Referer origin) is allowlisted.
-    This covers `<img>`, navigations and EventSource, which CORS does not stop.
-  Requests without Origin and Sec-Fetch headers (curl, the Electron main
-  process, local scripts) are trusted: same-user local processes can read.
-- `/api/` responses get `Cross-Origin-Resource-Policy: same-origin`, and
-  `Cache-Control: public` is downgraded to `private`.
+    (the literal `null` never is); a present `Referer` must point at one of them;
+  * `Sec-Fetch-Site: cross-site` is always rejected; `same-site` only with an
+    allowlisted `Origin`. This covers `<img>`, navigations and EventSource,
+    which CORS does not stop;
+  * GET routes that start work (`SIDE_EFFECT_GET_PATHS`) additionally need, when
+    any `Sec-Fetch-*` header is present, `Sec-Fetch-Site: same-origin` and a
+    non-navigation `Sec-Fetch-Mode`.
+  Requests without Origin, Referer and Sec-Fetch headers (curl, the Electron
+  main process, local scripts) are trusted: same-user local processes can read.
+- `/api/` responses get `Cross-Origin-Resource-Policy: same-origin`,
+  `X-Content-Type-Options: nosniff`, and `Cache-Control: public` becomes `private`.
 - The token lives in `<output dir>/agent_access.json`, created 0600;
   `WECHAT_TOOL_MCP_TOKEN` overrides it. It is never logged or accepted in a
   query string.
@@ -36,11 +49,12 @@ import secrets
 import threading
 import time
 from pathlib import Path
+from dataclasses import dataclass
 from typing import Any, Iterable, Optional
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI
-from starlette.datastructures import Headers, MutableHeaders
+from starlette.datastructures import MutableHeaders
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import JSONResponse
@@ -206,7 +220,7 @@ def _split_env_list(name: str) -> list[str]:
 
 
 def normalize_host_entry(value: str) -> str:
-    entry = str(value or "").strip().lower().rstrip(".")
+    entry = str(value or "").strip().lower()
     if not entry or not _HOST_ENTRY_RE.match(entry):
         raise ValueError(f"Invalid host name: {value!r}. Use a host name or host:port, without scheme or path.")
     if ":" in entry and not (1 <= int(entry.rsplit(":", 1)[1]) <= 65535):
@@ -250,29 +264,73 @@ def ui_origin_allowlist() -> list[str]:
 
 # --------------------------------------------------------------------------- request checks
 
+# Host header: a bracketed IPv6 literal or a DNS-style name (no trailing dot), optional numeric port.
+_HOST_RE = re.compile(
+    r"^(?:\[(?P<v6>[0-9a-f:.]+)\]|(?P<name>[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?))(?::(?P<port>[0-9]{1,5}))?$"
+)
 
-def _parse_host(host_header: Optional[str]) -> tuple[str, Optional[int]]:
-    raw = str(host_header or "").strip().lower()
-    if raw.startswith("["):
-        end = raw.find("]")
-        if end < 0:
-            return raw, None
-        name, rest = raw[1:end], raw[end + 1 :]
-        port = rest[1:] if rest.startswith(":") else ""
-    elif raw.count(":") == 1:
-        name, port = raw.split(":", 1)
-    else:
-        name, port = raw, ""
-    if not port:
-        return name, None
-    try:
-        return name, int(port)
-    except ValueError:
-        return name, -1
+FORWARDING_HEADERS = frozenset(
+    {
+        "forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port",
+        "x-forwarded-server", "x-forwarded-prefix", "x-original-forwarded-for", "x-real-ip", "x-client-ip",
+        "x-cluster-client-ip", "true-client-ip", "cf-connecting-ip", "cf-connecting-ipv6", "fastly-client-ip",
+        "tailscale-user-login", "tailscale-user-name", "tailscale-user-profile-pic", "tailscale-app-capabilities",
+        "via",
+    }
+)
+# What the Nuxt (nitro) dev proxy adds; see the module docstring.
+_DEV_PROXY_HEADERS = frozenset({"x-forwarded-for", "x-forwarded-port", "x-forwarded-proto"})
+
+# Upstream GET routes that start work (imports, decryption, key capture, downloads,
+# native dialogs, index builds, sync write-back). Not rewritten; guarded here.
+SIDE_EFFECT_GET_PATHS = frozenset(
+    {
+        "/api/import_decrypted",
+        "/api/decrypt_stream",
+        "/api/media/decrypt_all_stream",
+        "/api/media/emoji/download_all_stream",
+        "/api/get_keys",
+        "/api/get_image_key",
+        "/api/system/pick_directory",
+        "/api/cdn/plan",
+        "/api/chat/search-index/senders",
+        "/api/chat/search",
+        "/api/sns/timeline",
+    }
+)
+
+
+@dataclass(frozen=True)
+class HostValue:
+    name: str
+    port: Optional[int]
+    raw: str
+
+
+def parse_host(value: Optional[str]) -> Optional[HostValue]:
+    """Strictly parse a Host header value; None when malformed."""
+
+    raw = str(value or "").strip().lower()
+    match = _HOST_RE.match(raw)
+    if not match:
+        return None
+    name = match.group("v6") or match.group("name") or ""
+    if match.group("v6"):
+        try:
+            ipaddress.IPv6Address(name)
+        except ValueError:
+            return None
+    port: Optional[int] = None
+    if match.group("port") is not None:
+        port = int(match.group("port"))
+        if not 1 <= port <= 65535:
+            return None
+    return HostValue(name=name, port=port, raw=raw)
 
 
 def is_loopback_hostname(host_header: Optional[str]) -> bool:
-    return _parse_host(host_header)[0] in _LOOPBACK_HOSTNAMES
+    parsed = parse_host(host_header)
+    return parsed is not None and parsed.name in _LOOPBACK_HOSTNAMES
 
 
 def is_loopback_ip(value: Optional[str]) -> bool:
@@ -287,7 +345,7 @@ def is_loopback_ip(value: Optional[str]) -> bool:
 
 
 def _origin_key(origin: Optional[str]) -> str:
-    """Normalise an origin to `scheme://host[:port]` (default ports dropped); '' if invalid."""
+    """Normalise an origin to `scheme://host[:port]` (default ports dropped); '' if not a strict origin."""
 
     raw = str(origin or "").strip()
     if not raw or raw == "null":
@@ -298,20 +356,38 @@ def _origin_key(origin: Optional[str]) -> str:
     except ValueError:
         return ""
     scheme = parts.scheme.lower()
+    if parts.username is not None or parts.password is not None or parts.query or parts.fragment or "#" in raw or "?" in raw:
+        return ""
+    if parts.path not in {"", "/"}:
+        return ""
     if scheme in {"app", "file"}:
         return f"{scheme}://{(parts.hostname or '').lower()}"
-    if scheme not in {"http", "https"} or not parts.hostname or parts.path not in {"", "/"}:
+    if scheme not in {"http", "https"}:
         return ""
-    host = parts.hostname.lower()
-    host = f"[{host}]" if ":" in host else host
+    host = parse_host(parts.netloc.lower())
+    if host is None:
+        return ""
+    name = f"[{host.name}]" if ":" in host.name else host.name
     if port is None or (scheme == "http" and port == 80) or (scheme == "https" and port == 443):
-        return f"{scheme}://{host}"
-    return f"{scheme}://{host}:{port}"
+        return f"{scheme}://{name}"
+    return f"{scheme}://{name}:{port}"
 
 
-def _served_origin(scope: Scope, host_header: Optional[str]) -> str:
+def _referer_origin(referer: Optional[str]) -> str:
+    try:
+        parts = urlsplit(str(referer or "").strip())
+    except ValueError:
+        return ""
+    if not parts.scheme or not parts.netloc or parts.username is not None or parts.password is not None:
+        return ""
+    return _origin_key(f"{parts.scheme}://{parts.netloc}")
+
+
+def _served_origin(scope: Scope, host: Optional[HostValue]) -> str:
+    if host is None:
+        return ""
     scheme = str(scope.get("scheme") or "http").lower()
-    return _origin_key(f"{scheme}://{str(host_header or '').strip()}")
+    return _origin_key(f"{scheme}://{host.raw}")
 
 
 def _connection_port(scope: Scope) -> Optional[int]:
@@ -322,42 +398,62 @@ def _connection_port(scope: Scope) -> Optional[int]:
         return None
 
 
-def served_host_ok(scope: Scope, host_header: Optional[str]) -> bool:
+def served_host_ok(scope: Scope, host: Optional[HostValue]) -> bool:
     """Host is a loopback name with the port this connection was accepted on."""
 
-    name, port = _parse_host(host_header)
-    if name not in _LOOPBACK_HOSTNAMES:
+    if host is None or host.name not in _LOOPBACK_HOSTNAMES:
         return False
     actual = _connection_port(scope)
     if actual is None:
         return True
     scheme_default = 443 if str(scope.get("scheme") or "http") == "https" else 80
-    return (port if port is not None else scheme_default) == actual
+    return (host.port if host.port is not None else scheme_default) == actual
 
 
-def mcp_host_ok(host_header: Optional[str]) -> bool:
-    if is_loopback_hostname(host_header):
+def mcp_host_ok(host: Optional[HostValue]) -> bool:
+    if host is None:
+        return False
+    if host.name in _LOOPBACK_HOSTNAMES:
         return True
-    raw = str(host_header or "").strip().lower().rstrip(".")
-    name, _ = _parse_host(raw)
     for entry in mcp_allowed_hosts_setting() + mcp_allowed_hosts_env():
-        if entry == raw or (":" not in entry and entry == name):
+        if entry == host.raw or (":" not in entry and entry == host.name):
             return True
     return False
 
 
-def ui_origin_ok(scope: Scope, origin: str, host_header: Optional[str]) -> bool:
+def ui_origin_ok(scope: Scope, origin: str, host: Optional[HostValue]) -> bool:
     key = _origin_key(origin)
     if not key:
         return False
-    return key == _served_origin(scope, host_header) or key in ui_origin_allowlist()
+    return key == _served_origin(scope, host) or key in ui_origin_allowlist()
 
 
-def request_token(headers: Headers) -> str:
-    auth = str(headers.get("authorization") or "").strip()
+class _RawHeaders:
+    """Header access over the raw ASGI list, so repeated headers are visible."""
+
+    def __init__(self, scope: Scope):
+        self.values: dict[str, list[str]] = {}
+        for key, value in scope.get("headers") or []:
+            name = key.decode("latin-1").lower()
+            self.values.setdefault(name, []).append(value.decode("latin-1"))
+
+    def all(self, name: str) -> list[str]:
+        return self.values.get(name, [])
+
+    def one(self, name: str) -> Optional[str]:
+        values = self.values.get(name)
+        return values[0] if values else None
+
+    def has(self, name: str) -> bool:
+        return name in self.values
+
+
+def request_token(headers: Any) -> str:
+    get = headers.one if isinstance(headers, _RawHeaders) else headers.get
+    auth = str(get("authorization") or "").strip()
     if auth[:7].lower() == "bearer ":
         return auth[7:].strip()
-    return str(headers.get(TOKEN_HEADER) or "").strip()
+    return str(get(TOKEN_HEADER) or "").strip()
 
 
 def _client_host(scope: Scope) -> str:
@@ -368,46 +464,81 @@ def _client_host(scope: Scope) -> str:
         return ""
 
 
-def trusted_ui_rejection(scope: Scope, headers: Optional[Headers] = None) -> Optional[tuple[str, str]]:
-    """Why a loopback request is not a trusted UI request, or None when it is."""
+def route_path(scope: Scope) -> str:
+    """The path the router matches: `path` without `root_path`, like Starlette does."""
 
-    headers = headers or Headers(scope=scope)
-    if not is_loopback_ip(_client_host(scope)):
-        return "remote_client", "Only /mcp is reachable from other machines."
-    host = headers.get("host")
-    if not served_host_ok(scope, host):
-        return "host_not_allowed", "Host not allowed. Use the address the app is served on (127.0.0.1 or localhost)."
-    origin = headers.get("origin")
-    allowlist = ui_origin_allowlist()
-    if origin is not None and not ui_origin_ok(scope, origin, host):
-        return "origin_not_allowed", "Origin not allowed."
-    site = str(headers.get("sec-fetch-site") or "").strip().lower()
-    if site in {"cross-site", "same-site"}:
-        if origin is not None:
-            vouched = _origin_key(origin) in allowlist
-        else:
-            vouched = _origin_key(_referer_origin(headers.get("referer"))) in allowlist
-        if not vouched:
-            return "cross_site", "Cross-site requests are not allowed."
+    path = str(scope.get("path") or "")
+    root = str(scope.get("root_path") or "")
+    if root and path.startswith(root):
+        path = path[len(root):] or "/"
+    return path
+
+
+def _dev_proxy_request(headers: _RawHeaders, forwarded: set[str], allowlist: list[str]) -> bool:
+    if not allowlist or not forwarded <= _DEV_PROXY_HEADERS or "x-forwarded-for" not in forwarded:
+        return False
+    xff = headers.all("x-forwarded-for")
+    if len(xff) != 1 or "," in xff[0] or not is_loopback_ip(xff[0].strip()):
+        return False
+    origin = headers.one("origin")
+    vouch = _origin_key(origin) if origin is not None else _referer_origin(headers.one("referer"))
+    return bool(vouch) and vouch in allowlist
+
+
+def _structural_rejection(headers: _RawHeaders) -> Optional[tuple[int, str, str]]:
+    hosts = headers.all("host")
+    if len(hosts) != 1:
+        return 400, "bad_host", "Exactly one Host header is required."
+    if parse_host(hosts[0]) is None:
+        return 400, "bad_host", "Malformed Host header."
+    if len(headers.all("origin")) > 1:
+        return 403, "origin_not_allowed", "Repeated Origin header."
     return None
 
 
-def _referer_origin(referer: Optional[str]) -> str:
-    try:
-        parts = urlsplit(str(referer or "").strip())
-    except ValueError:
-        return ""
-    if not parts.scheme or not parts.netloc:
-        return ""
-    return f"{parts.scheme}://{parts.netloc}"
+def trusted_ui_rejection(scope: Scope, headers: Optional[_RawHeaders] = None) -> Optional[tuple[str, str]]:
+    """Why a request is not a trusted local UI request, or None when it is."""
+
+    headers = headers or _RawHeaders(scope)
+    structural = _structural_rejection(headers)
+    if structural is not None:
+        return structural[1], structural[2]
+    allowlist = ui_origin_allowlist()
+    forwarded = {name for name in FORWARDING_HEADERS if headers.has(name)}
+    if forwarded and not _dev_proxy_request(headers, forwarded, allowlist):
+        return "forwarded", "Forwarded (proxied or tunnelled) requests may only reach /mcp."
+    if not is_loopback_ip(_client_host(scope)):
+        return "remote_client", "Only /mcp is reachable from other machines."
+    host = parse_host(headers.one("host"))
+    if not served_host_ok(scope, host):
+        return "host_not_allowed", "Host not allowed. Use the address the app is served on (127.0.0.1 or localhost)."
+    origin = headers.one("origin")
+    if origin is not None and not ui_origin_ok(scope, origin, host):
+        return "origin_not_allowed", "Origin not allowed."
+    referer = headers.one("referer")
+    if referer is not None and referer.strip():
+        ref_origin = _referer_origin(referer)
+        if not ref_origin or (ref_origin != _served_origin(scope, host) and ref_origin not in allowlist):
+            return "referer_not_allowed", "Requests from other sites are not allowed."
+    site = str(headers.one("sec-fetch-site") or "").strip().lower()
+    if site == "cross-site":
+        return "cross_site", "Cross-site requests are not allowed."
+    if site == "same-site" and not (origin is not None and _origin_key(origin) in allowlist):
+        return "cross_site", "Same-site requests need an allowlisted Origin."
+    if scope.get("method") in {"GET", "HEAD"} and route_path(scope) in SIDE_EFFECT_GET_PATHS:
+        if any(name.startswith("sec-fetch-") for name in headers.values):
+            mode = str(headers.one("sec-fetch-mode") or "").strip().lower()
+            if site != "same-origin" or mode == "navigate":
+                return "side_effect_get", "This action can only be started from inside the app."
+    return None
 
 
 def is_trusted_local(scope: Scope) -> bool:
     return is_internal_scope(scope) or trusted_ui_rejection(scope) is None
 
 
-def _is_mcp_path(path: str) -> bool:
-    return path == MCP_PATH or path.startswith(MCP_PATH + "/")
+def is_mcp_request(scope: Scope) -> bool:
+    return route_path(scope) == MCP_PATH
 
 
 def _deny(status: int, message: str, *, code: str) -> JSONResponse:
@@ -422,16 +553,26 @@ def check_request(scope: Scope) -> Optional[JSONResponse]:
 
     if is_internal_scope(scope):
         return None
-    headers = Headers(scope=scope)
-    path = str(scope.get("path") or "")
+    headers = _RawHeaders(scope)
+    structural = _structural_rejection(headers)
+    if structural is not None:
+        status, code, message = structural
+        return _deny(status, message, code=code)
 
-    if _is_mcp_path(path):
-        host = headers.get("host")
+    if is_mcp_request(scope):
+        host = parse_host(headers.one("host"))
         if not mcp_host_ok(host):
             return _deny(403, "Host not allowed for /mcp. Add it under 设置 → 接口与 MCP.", code="host_not_allowed")
-        origin = headers.get("origin")
+        origin = headers.one("origin")
         if origin is not None and not ui_origin_ok(scope, origin, host):
             return _deny(403, "Origin not allowed.", code="origin_not_allowed")
+        if (
+            scope.get("method") == "OPTIONS"
+            and origin is not None
+            and headers.has("access-control-request-method")
+            and _origin_key(origin) in ui_origin_allowlist()
+        ):
+            return None  # CORS preflight; CORSMiddleware answers it
         token = request_token(headers)
         if not token:
             return _deny(401, "API token required. Send 'Authorization: Bearer <token>'.", code="token_required")
@@ -465,7 +606,7 @@ class AccessControlMiddleware:
                 await response(scope, receive, send)
             return
 
-        if scope["type"] != "http" or not str(scope.get("path") or "").startswith("/api/"):
+        if scope["type"] != "http" or not route_path(scope).startswith("/api/"):
             await self.app(scope, receive, send)
             return
 
@@ -473,6 +614,7 @@ class AccessControlMiddleware:
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
                 headers["Cross-Origin-Resource-Policy"] = "same-origin"
+                headers["X-Content-Type-Options"] = "nosniff"
                 cache = headers.get("cache-control")
                 if cache and "public" in cache.lower():
                     headers["Cache-Control"] = re.sub(r"(?i)\bpublic\b", "private", cache)

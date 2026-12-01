@@ -337,19 +337,32 @@ def parse_pay_xml(xml_str: str, local_id: int) -> Optional[Dict[str, Any]]:
 
 @router.get("/api/biz/proxy_image", summary="代理请求微信服务号图片")
 def proxy_biz_image(url: str):
+    # Fork: http/https public destinations only (every redirect re-checked, IP
+    # pinned) and only a decodable raster image, typed by what decoded.
+    from .. import safe_fetch
+
     if not url:
         return Response(status_code=400)
     try:
-        req = urllib.request.Request(url, headers={
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-        })
-        with urllib.request.urlopen(req, timeout=10) as response:
-            content = response.read()
-            content_type = response.headers.get('Content-Type', 'image/jpeg')
-            return Response(content=content, media_type=content_type)
+        result = safe_fetch.fetch_public(
+            url,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            },
+            timeout=10,
+            max_bytes=10 * 1024 * 1024,
+        )
+        if result.status_code >= 400:
+            return Response(status_code=502)
+        content, content_type = safe_fetch.raster_image(result.content)
+        return Response(content=content, media_type=content_type, headers=dict(safe_fetch.PROXY_RESPONSE_HEADERS))
+    except safe_fetch.UnsafeDestination:
+        return Response(status_code=400)
+    except safe_fetch.NotAnImage:
+        return Response(status_code=502)
     except Exception as e:
-        logger.error(f"[biz] 代理图片失败: {url} -> {e}")
-        return Response(status_code=500)
+        logger.error(f"[biz] 代理图片失败: errorType={type(e).__name__}")
+        return Response(status_code=502)
 
 # 接口 1：获取全部的服务号/公众号的信息
 @router.get("/api/biz/list", summary="获取全部服务号/公众号列表")

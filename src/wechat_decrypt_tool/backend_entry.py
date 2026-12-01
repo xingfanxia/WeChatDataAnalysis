@@ -107,7 +107,17 @@ def main() -> None:
     host, _ = read_effective_backend_host(default=default_backend_host())
     port, _ = read_effective_backend_port(default=10392)
     # 保留应用已经安装的文件 handler 和脱敏过滤器。
-    uvicorn.run(app, host=host, port=port, log_level="info", log_config=None)
+    # Fork: never trust proxy headers for the client address; access_control
+    # judges forwarded requests itself (see docs/fork/agent-access.md).
+    uvicorn.run(
+        app,
+        host=host,
+        port=port,
+        log_level="info",
+        log_config=None,
+        proxy_headers=False,
+        forwarded_allow_ips=[],
+    )
 
 
 if __name__ == "__main__":

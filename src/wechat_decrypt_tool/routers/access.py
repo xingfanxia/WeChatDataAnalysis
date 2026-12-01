@@ -11,7 +11,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from .. import access_control as ac
@@ -65,14 +65,16 @@ def _stdio_launch() -> dict[str, Any]:
 
 
 @router.get("/api/access/token", summary="读取 MCP API Token（仅本机界面）")
-async def access_token(request: Request):
+async def access_token(request: Request, response: Response):
     _require_local(request)
+    response.headers["Cache-Control"] = "no-store"
     return {"status": "success", "token": ac.get_token(), "source": ac.token_source()}
 
 
 @router.post("/api/access/token/rotate", summary="重新生成 MCP API Token（仅本机界面）")
-async def access_rotate_token(request: Request):
+async def access_rotate_token(request: Request, response: Response):
     _require_local(request)
+    response.headers["Cache-Control"] = "no-store"
     try:
         token = ac.rotate_token()
     except RuntimeError as exc:
@@ -81,8 +83,9 @@ async def access_rotate_token(request: Request):
 
 
 @router.put("/api/access/mcp-hosts", summary="设置 /mcp 额外允许的 Host（隧道域名，仅本机界面）")
-async def access_set_mcp_hosts(req: McpHostsRequest, request: Request):
+async def access_set_mcp_hosts(req: McpHostsRequest, request: Request, response: Response):
     _require_local(request)
+    response.headers["Cache-Control"] = "no-store"
     try:
         hosts = ac.set_mcp_allowed_hosts(req.hosts)
     except ValueError as exc:
@@ -92,8 +95,9 @@ async def access_set_mcp_hosts(req: McpHostsRequest, request: Request):
 
 
 @router.get("/api/access/connection", summary="MCP 连接信息（仅本机界面）")
-async def access_connection(request: Request):
+async def access_connection(request: Request, response: Response):
     _require_local(request)
+    response.headers["Cache-Control"] = "no-store"
     base = f"http://127.0.0.1:{_request_port(request)}"
     return {
         "status": "success",

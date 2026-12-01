@@ -563,13 +563,11 @@ def _download_http_bytes(url: str, *, timeout: int = 20, max_bytes: int = 30 * 1
     if not _is_safe_http_url(url):
         raise HTTPException(status_code=400, detail="Unsafe URL.")
 
-    try:
-        import requests
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"requests not available: {e}")
+    from . import safe_fetch
 
     try:
-        with requests.get(url, stream=True, timeout=timeout) as r:
+        # Fork: public destinations only, every redirect re-checked, IP pinned.
+        with safe_fetch.get_compat(url, timeout=timeout, max_bytes=int(max_bytes) + 1) as r:
             r.raise_for_status()
             try:
                 cl = int(r.headers.get("content-length") or 0)

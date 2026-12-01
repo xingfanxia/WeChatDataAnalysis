@@ -240,9 +240,10 @@ class TestAvatarCacheChatMedia(unittest.TestCase):
                 app.include_router(chat_media.router)
                 client = TestClient(app)
                 remote_url = "https://wx.qlogo.cn/mmhead/direct-avatar/132"
+                # Fork: remote fetches go through safe_fetch (public-address check, IP pinning).
                 with patch.object(chat_media, "_resolve_avatar_remote_url", return_value=remote_url), patch.object(
-                    chat_media.requests,
-                    "get",
+                    chat_media.safe_fetch,
+                    "get_compat",
                     return_value=fake_response,
                 ) as get_remote:
                     response = client.get(

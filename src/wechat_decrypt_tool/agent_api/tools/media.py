@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import io
+import re
 from typing import Any, Optional
-from urllib.parse import parse_qsl, urlsplit
 
 from ..internal_api import InternalApiError
 from ..registry import ToolContext, ToolError, ToolImage, ToolResult, message_ref, tool
@@ -17,18 +17,52 @@ DEFAULT_MAX_DIMENSION = 1280
 MAX_DIMENSION = 2048
 MAX_IMAGE_BYTES = 1_500_000
 PASS_THROUGH_BYTES = 800_000
-_MEDIA_URL_KEYS = {
-    "image": ("imageUrl",),
-    "video": ("videoThumbUrl",),
-    "emoji": ("emojiUrl",),
-}
+_MD5_RE = re.compile(r"^[0-9a-fA-F]{32}$")
+_FILE_ID_RE = re.compile(r"^[0-9a-fA-F]{16,512}$")  # WeChat file ids are hex
+_USERNAME_RE = re.compile(r"^[A-Za-z0-9_@.\-]{1,128}$")
 
 
-def _local_path(url: str) -> tuple[str, dict[str, str]]:
-    parts = urlsplit(url)
-    if not parts.path.startswith("/api/"):
-        raise ToolError("This message's media is not stored locally.")
-    return parts.path, dict(parse_qsl(parts.query))
+def media_request(render_type: str, m: dict[str, Any], *, username: str, account: Optional[str]) -> tuple[str, dict[str, Any]]:
+    """Fixed internal route + validated identifier params for a message's picture.
+
+    Never uses a URL found in message data: the route is chosen from the media
+    kind, and only md5 / file id / server id / username values that match their
+    expected shape are passed (as query parameters, which cannot change the route).
+    """
+
+    if not _USERNAME_RE.match(username):
+        raise ToolError("Invalid chat in that ref.")
+
+    def md5(key: str) -> Optional[str]:
+        value = str(m.get(key) or "").strip()
+        return value.lower() if _MD5_RE.match(value) else None
+
+    def file_id(key: str) -> Optional[str]:
+        value = str(m.get(key) or "").strip()
+        return value if _FILE_ID_RE.match(value) else None
+
+    def server_id() -> Optional[int]:
+        value = str(m.get("serverIdStr") or m.get("serverId") or "").strip()
+        return int(value) if value.isdigit() and int(value) > 0 else None
+
+    base = {"account": account, "username": username}
+    if render_type == "image":
+        # Same parameters the chat UI uses: md5 when known, else file id + server id.
+        image_md5 = md5("imageMd5")
+        params = {**base, "md5": image_md5} if image_md5 else {**base, "file_id": file_id("imageFileId"), "server_id": server_id()}
+        path = "/api/chat/media/image"
+    elif render_type == "video":
+        params = {**base, "md5": md5("videoThumbMd5"), "file_id": file_id("videoThumbFileId")}
+        path = "/api/chat/media/video_thumb"
+    elif render_type == "emoji":
+        # Local copy only: no emoji_url, so the backend never downloads.
+        params = {**base, "md5": md5("emojiMd5")}
+        path = "/api/chat/media/emoji"
+    else:
+        raise ToolError(f"That message is a {render_type} message, not an image, video or sticker.")
+    if not params.get("md5") and not params.get("file_id"):
+        raise ToolError("No stored media identifier for this message.")
+    return path, {k: v for k, v in params.items() if v not in (None, "")}
 
 
 def fit_image(data: bytes, mime: str, *, max_dimension: int, max_bytes: int = MAX_IMAGE_BYTES) -> tuple[bytes, str, tuple[int, int]]:
@@ -97,17 +131,7 @@ async def get_image(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
     account = account_arg(context, arguments)
     username, message_id, m = await _load_message(context, arguments.get("ref"), account)
     render_type = str(m.get("renderType") or "")
-    keys = _MEDIA_URL_KEYS.get(render_type)
-    if not keys:
-        raise ToolError(f"That message is a {render_type} message, not an image, video or sticker.")
-    url = next((str(m.get(k)) for k in keys if m.get(k)), "")
-    if render_type == "emoji" and m.get("emojiMd5") and not urlsplit(url).path.startswith("/api/"):
-        # Remote sticker URL: ask for the locally cached copy only (no download).
-        path, params = "/api/chat/media/emoji", {"md5": m.get("emojiMd5"), "username": username, "account": account}
-    elif not url:
-        raise ToolError("No local media is recorded for this message.")
-    else:
-        path, params = _local_path(url)
+    path, params = media_request(render_type, m, username=username, account=account)
     try:
         data, mime = await context.api.get_bytes(path, params)
     except InternalApiError as exc:

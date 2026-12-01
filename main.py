@@ -92,7 +92,12 @@ def main():
             ".venv/*",
             ".venv/**",
         ] if enable_reload else None,
-        log_level="info"
+        log_level="info",
+        # Fork: the peer address is the socket peer, never a forwarding header.
+        # Explicit values so FORWARDED_ALLOW_IPS in the environment cannot widen
+        # this (access_control.py treats forwarded requests as non-local).
+        proxy_headers=False,
+        forwarded_allow_ips=[],
     )
 
 if __name__ == "__main__":

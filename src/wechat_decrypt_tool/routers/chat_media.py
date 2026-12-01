@@ -13,8 +13,7 @@ import time
 import re
 from pathlib import Path
 from typing import Any, Literal, Optional
-import socket
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urlparse
 
 import requests
 from fastapi import APIRouter, HTTPException, Request
@@ -70,6 +69,7 @@ from ..media_helpers import (
     _try_strip_media_prefix,
 )
 from .. import cdn_image_service
+from .. import safe_fetch
 from ..chat_helpers import (
     _decode_message_content,
     _extract_md5_from_packed_info,
@@ -1436,7 +1436,7 @@ async def get_chat_avatar(username: str, account: Optional[str] = None, source: 
                 if last_modified:
                     headers["If-Modified-Since"] = last_modified
 
-                r = requests.get(source_url, headers=headers, timeout=20, stream=True)
+                r = safe_fetch.get_compat(source_url, headers=headers, timeout=20, max_bytes=10 * 1024 * 1024 + 1)
                 try:
                     if r.status_code == 304:
                         e2, lm2 = _parse_304_headers(r.headers)
@@ -2027,45 +2027,6 @@ def _is_safe_http_url(url: str) -> bool:
     return True
 
 
-def _is_public_http_destination(url: str) -> bool:
-    """Fork: `_is_safe_http_url` plus DNS: every resolved address must be public."""
-    if not _is_safe_http_url(url):
-        return False
-    host = (urlparse(url).hostname or "").strip()
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except OSError:
-        # Unresolvable here means the HTTP client cannot connect either.
-        return True
-    for info in infos:
-        try:
-            ip = ipaddress.ip_address(str(info[4][0]).split("%", 1)[0])
-        except ValueError:
-            return False
-        if not ip.is_global or ip.is_multicast:
-            return False
-    return True
-
-
-def _guarded_request(method: str, url: str, *, max_redirects: int = 5, **kwargs: Any) -> requests.Response:
-    """Fork: follow redirects manually, refusing loopback/private/link-local hops (SSRF guard)."""
-    current = str(url or "").strip()
-    kwargs.pop("allow_redirects", None)
-    for _ in range(max_redirects + 1):
-        if not _is_public_http_destination(current):
-            raise ValueError("Blocked non-public destination.")
-        fetch = requests.head if method == "HEAD" else requests.get
-        r = fetch(current, allow_redirects=False, **kwargs)
-        location = str((r.headers or {}).get("location") or "").strip() if getattr(r, "is_redirect", False) else ""
-        if not location:
-            return r
-        r.close()
-        if r.status_code == 303:
-            method = "GET"
-        current = urljoin(current, location)
-    raise ValueError("Too many redirects.")
-
-
 def _detect_media_type_and_ext(data: bytes) -> tuple[bytes, str, str]:
     payload = data
     media_type = "application/octet-stream"
@@ -2131,6 +2092,9 @@ async def proxy_image(url: str):
     proxy_account = "_proxy"
     cache_entry = get_avatar_cache_url_entry(proxy_account, source_url) if is_avatar_cache_enabled() else None
     cache_file = avatar_cache_entry_file_exists(proxy_account, cache_entry)
+    if cache_entry and str(cache_entry.get("media_type") or "") not in safe_fetch.RASTER_MIME_TYPES:
+        # Fork: never replay a cached non-raster body (e.g. SVG cached before this check).
+        cache_entry, cache_file = None, None
     if cache_entry and cache_file and avatar_cache_entry_is_fresh(cache_entry):
         logger.info(f"[avatar_cache_hit] kind=proxy_url account={proxy_account}")
         touch_avatar_cache_entry(proxy_account, cache_key_for_avatar_url(source_url))
@@ -2179,7 +2143,9 @@ async def proxy_image(url: str):
                 headers["If-None-Match"] = if_none_match
             if if_modified_since:
                 headers["If-Modified-Since"] = if_modified_since
-            r = requests.get(u, headers=headers, timeout=20, stream=True)
+            r = safe_fetch.get_compat(
+                u, headers=headers, timeout=20, max_bytes=10 * 1024 * 1024 + 1, host_allowed=_is_allowed_proxy_image_host
+            )
             try:
                 if r.status_code == 304:
                     etag0 = str(r.headers.get("ETag") or "").strip()
@@ -2261,18 +2227,11 @@ async def proxy_image(url: str):
     if not data:
         raise HTTPException(status_code=502, detail="Proxy returned empty body.")
 
-    payload, media_type, _ext = _detect_media_type_and_ext(data)
-
-    # Prefer upstream Content-Type when it looks like an image (sniffing may fail for some formats).
-    if media_type == "application/octet-stream" and ct:
-        try:
-            mt = ct.split(";")[0].strip()
-            if mt.startswith("image/"):
-                media_type = mt
-        except Exception:
-            pass
-
-    if not str(media_type or "").startswith("image/"):
+    payload, _detected, _ext = _detect_media_type_and_ext(data)
+    # Fork: only bytes that decode as a raster image, typed by what decoded.
+    try:
+        payload, media_type = safe_fetch.raster_image(payload)
+    except safe_fetch.NotAnImage:
         raise HTTPException(status_code=502, detail="Proxy did not return an image.")
 
     if is_avatar_cache_enabled():
@@ -2289,9 +2248,9 @@ async def proxy_image(url: str):
         if entry and out_path:
             logger.info(f"[avatar_cache_download] kind=proxy_url account={proxy_account}")
             headers = build_avatar_cache_response_headers(entry)
-            return FileResponse(str(out_path), media_type=media_type, headers=headers)
+            return FileResponse(str(out_path), media_type=media_type, headers={**headers, **safe_fetch.PROXY_RESPONSE_HEADERS})
 
-    resp = Response(content=payload, media_type=media_type)
+    resp = Response(content=payload, media_type=media_type, headers=dict(safe_fetch.PROXY_RESPONSE_HEADERS))
     resp.headers["Cache-Control"] = f"public, max-age={AVATAR_CACHE_TTL_SECONDS}"
     return resp
 
@@ -2323,7 +2282,7 @@ def _resolve_final_url_for_favicon(page_url: str) -> str:
 
     # Prefer HEAD (no body). Some hosts reject HEAD; fall back to GET+stream.
     try:
-        r = _guarded_request("HEAD", u, headers=headers, timeout=10)
+        r = safe_fetch.get_compat(u, method="HEAD", headers=headers, timeout=10)
         try:
             final = str(getattr(r, "url", "") or "").strip()
             return final or u
@@ -2336,7 +2295,7 @@ def _resolve_final_url_for_favicon(page_url: str) -> str:
         pass
 
     try:
-        r = _guarded_request("GET", u, headers=headers, timeout=10, stream=True)
+        r = safe_fetch.get_compat(u, headers=headers, timeout=10, max_bytes=2 * 1024 * 1024)
         try:
             final = str(getattr(r, "url", "") or "").strip()
             return final or u
@@ -2375,13 +2334,18 @@ async def get_favicon(url: str):
 
         cache_entry = get_avatar_cache_url_entry(proxy_account, source_url) if is_avatar_cache_enabled() else None
         cache_file = avatar_cache_entry_file_exists(proxy_account, cache_entry)
-        if cache_entry and cache_file and avatar_cache_entry_is_fresh(cache_entry):
+        if (
+            cache_entry
+            and cache_file
+            and avatar_cache_entry_is_fresh(cache_entry)
+            and str(cache_entry.get("media_type") or "") in safe_fetch.RASTER_MIME_TYPES
+        ):
             logger.info(f"[avatar_cache_hit] kind=favicon account={proxy_account} url={source_url}")
             touch_avatar_cache_entry(proxy_account, cache_key_for_avatar_url(source_url))
-            headers = build_avatar_cache_response_headers(cache_entry)
+            headers = {**build_avatar_cache_response_headers(cache_entry), **safe_fetch.PROXY_RESPONSE_HEADERS}
             return FileResponse(
                 str(cache_file),
-                media_type=str(cache_entry.get("media_type") or "application/octet-stream"),
+                media_type=str(cache_entry.get("media_type")),
                 headers=headers,
             )
 
@@ -2392,7 +2356,7 @@ async def get_favicon(url: str):
         }
         r = None
         try:
-            r = _guarded_request("GET", source_url, headers=headers, timeout=20, stream=True)
+            r = safe_fetch.get_compat(source_url, headers=headers, timeout=20, max_bytes=max_bytes + 1)
             if int(getattr(r, "status_code", 0) or 0) != 200:
                 continue
 
@@ -2428,16 +2392,11 @@ async def get_favicon(url: str):
         if not data:
             continue
 
-        payload, media_type, _ext = _detect_media_type_and_ext(data)
-        if media_type == "application/octet-stream" and ct:
-            try:
-                mt = ct.split(";")[0].strip()
-                if mt.startswith("image/"):
-                    media_type = mt
-            except Exception:
-                pass
-
-        if not str(media_type or "").startswith("image/"):
+        # Fork: serve only bytes that decode as a raster image, typed by what decoded
+        # (never the remote's Content-Type, never SVG/HTML).
+        try:
+            payload, media_type = safe_fetch.raster_image(data)
+        except safe_fetch.NotAnImage:
             continue
 
         if is_avatar_cache_enabled():
@@ -2451,10 +2410,10 @@ async def get_favicon(url: str):
             )
             if entry and out_path:
                 logger.info(f"[avatar_cache_download] kind=favicon account={proxy_account} url={source_url}")
-                headers = build_avatar_cache_response_headers(entry)
+                headers = {**build_avatar_cache_response_headers(entry), **safe_fetch.PROXY_RESPONSE_HEADERS}
                 return FileResponse(str(out_path), media_type=media_type, headers=headers)
 
-        resp = Response(content=payload, media_type=media_type)
+        resp = Response(content=payload, media_type=media_type, headers=dict(safe_fetch.PROXY_RESPONSE_HEADERS))
         resp.headers["Cache-Control"] = f"public, max-age={AVATAR_CACHE_TTL_SECONDS}"
         return resp
 
@@ -2490,7 +2449,7 @@ async def download_chat_emoji(req: EmojiDownloadRequest):
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36",
             "Accept": "*/*",
         }
-        r = requests.get(emoji_url, headers=headers, timeout=20, stream=True)
+        r = safe_fetch.get_compat(emoji_url, headers=headers, timeout=20, max_bytes=30 * 1024 * 1024 + 1)
         try:
             r.raise_for_status()
             max_bytes = 30 * 1024 * 1024

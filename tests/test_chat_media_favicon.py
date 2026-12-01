@@ -87,9 +87,14 @@ class TestChatMediaFavicon(unittest.TestCase):
                 app.include_router(chat_media.router)
                 client = TestClient(app)
 
-                with patch("wechat_decrypt_tool.routers.chat_media.requests.head", side_effect=fake_head) as mock_head, patch(
-                    "wechat_decrypt_tool.routers.chat_media.requests.get", side_effect=fake_get
-                ) as mock_get:
+                # Fork: outbound fetches go through safe_fetch (public-address check, IP pinning).
+                calls = {"HEAD": 0, "GET": 0}
+
+                def fake_get_compat(url, method="GET", **kwargs):
+                    calls[method] += 1
+                    return fake_head(url, **kwargs) if method == "HEAD" else fake_get(url, **kwargs)
+
+                with patch("wechat_decrypt_tool.safe_fetch.get_compat", side_effect=fake_get_compat):
                     resp = client.get("/api/chat/media/favicon", params={"url": "https://b23.tv/au68guF"})
                     self.assertEqual(resp.status_code, 200)
                     self.assertTrue(resp.headers.get("content-type", "").startswith("image/"))
@@ -100,8 +105,8 @@ class TestChatMediaFavicon(unittest.TestCase):
                     self.assertEqual(resp2.status_code, 200)
                     self.assertEqual(resp2.content, png)
 
-                    self.assertGreaterEqual(mock_head.call_count, 1)
-                    self.assertEqual(mock_get.call_count, 1)
+                    self.assertGreaterEqual(calls["HEAD"], 1)
+                    self.assertEqual(calls["GET"], 1)
 
                 cache_db = root / "output" / "avatar_cache" / "favicon" / "avatar_cache.db"
                 self.assertTrue(cache_db.exists())

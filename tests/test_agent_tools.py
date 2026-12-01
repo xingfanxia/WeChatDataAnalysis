@@ -53,7 +53,8 @@ def _messages() -> list[dict[str, Any]]:
             i += 1
     out.append(_msg(i, "2026-11-25 21:00", ALICE, "quote", content="sounds good", quoteTitle="Bob Fixture", quoteContent="dinner at seven?", quoteType="1"))
     i += 1
-    out.append(_msg(i, "2026-11-25 21:05", BOB, "image", imageUrl="http://127.0.0.1/api/chat/media/image?md5=00&username=" + GROUP))
+    out.append(_msg(i, "2026-11-25 21:05", BOB, "image", imageMd5="0123456789abcdef0123456789abcdef",
+                    imageUrl="http://127.0.0.1/api/get_keys?account=x"))
     i += 1
     out.append(_msg(i, "2026-11-25 21:06", BOB, "voice", content="[语音]", voiceLength="4200", voiceTranscript="see you there"))
     i += 1
@@ -436,3 +437,37 @@ def test_export_refuses_symlinked_file(tmp_path, monkeypatch):
     assert result.is_error and "not for agents" not in result.text
     with pytest.raises(registry.ToolError):
         actions.safe_export_file(task_dir, "chat-01.txt")
+
+
+def test_image_route_is_built_from_identifiers_not_message_urls():
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    Image.new("RGB", (40, 40), (1, 2, 3)).save(buffer, format="PNG")
+    api = FakeApi()
+    api.image_bytes = buffer.getvalue()
+    image = next(m for m in api.messages if m["renderType"] == "image")
+    result, _ = _run("wechat_get_image", {"ref": registry.message_ref(GROUP, image["id"])}, api)
+    assert not result.is_error, result.text
+    path, params = api.calls[-1]
+    assert path == "/api/chat/media/image"  # not the /api/get_keys URL stored in the message
+    assert params["md5"] == "0123456789abcdef0123456789abcdef" and params["username"] == GROUP
+
+    # A crafted message with no valid identifier and an internal URL is refused without any media call.
+    api2 = FakeApi()
+    crafted = next(m for m in api2.messages if m["renderType"] == "image")
+    crafted.pop("imageMd5")
+    crafted["imageFileId"] = "../../api/access/token"
+    crafted["emojiUrl"] = "/api/access/token"
+    before = len(api2.calls)
+    result, _ = _run("wechat_get_image", {"ref": registry.message_ref(GROUP, crafted["id"])}, api2)
+    assert result.is_error
+    media_calls = [path for path, _ in api2.calls[before:] if not path.startswith("/api/chat/messages")]
+    assert media_calls == []
+
+    from wechat_decrypt_tool.agent_api.tools.media import media_request
+
+    path, params = media_request("emoji", {"emojiMd5": "A" * 32, "emojiUrl": "/api/get_keys"}, username=GROUP, account=None)
+    assert path == "/api/chat/media/emoji" and "emoji_url" not in params and params["md5"] == "a" * 32
+    with pytest.raises(registry.ToolError):
+        media_request("image", {"imageMd5": "0" * 32}, username="../api", account=None)

@@ -71,32 +71,43 @@ stdio 模式在客户端启动的进程里直接读输出目录，不经过网�
 
 聊天记录是隐私数据，后端只监听本机。规则在 `src/wechat_decrypt_tool/access_control.py`：
 
-- **`/mcp`**：每个请求都要令牌，本机也一样。`Host` 必须是 `127.0.0.1`、`localhost`、`[::1]` 或「额外允许的 Host」里的名字；带 `Origin` 时必须是本服务自己的地址或开发白名单里的地址（`null` 一律拒绝），否则令牌正确也拒绝。
+- **请求头必须规整**：`Host` 恰好一个，`Origin` 最多一个。格式不对一律拒绝，包括不带方括号的 IPv6、`]` 后多出字符、端口为空或不是数字、`Origin` 里带账号密码或查询参数、主机名以点结尾。
+- **`/mcp`（只认这个路径本身，`/mcp/xxx` 不算）**：每个请求都要令牌，本机也一样。`Host` 必须是 `127.0.0.1`、`localhost`、`[::1]` 或「额外允许的 Host」里的名字。带 `Origin` 时，必须是本服务自己的地址或白名单里的地址（`null` 一律拒绝），否则令牌正确也拒绝。白名单来源的 CORS 预检（`OPTIONS`）不需要令牌。
 - **其余所有路径（`/api`、界面、`/docs`）**：只给本机的界面用，不需要令牌，但每个请求都要像是来自本应用：
-  - 对方地址是本机回环地址；来自其他机器的请求一律 403，带令牌也不行，进程被绑到 `0.0.0.0` 时也一样。
+  - 不带转发类请求头（`Forwarded`、`X-Forwarded-*`、`X-Real-IP`、`CF-Connecting-IP`、`Tailscale-User-*` 等）。经过代理或隧道的请求只能到 `/mcp`。唯一的例外是 Nuxt 开发代理，见「开发时」。
+  - 对方地址是本机回环地址。来自其他机器的请求一律 403，带令牌也不行，进程被绑到 `0.0.0.0` 时也一样。
   - `Host` 必须是回环名字加上实际服务端口。
-  - 带 `Origin` 时必须与服务地址完全一致，或在 `WECHAT_TOOL_UI_ORIGINS` 白名单里。
-  - `Sec-Fetch-Site` 为 `cross-site` 或 `same-site` 的请求拒绝（白名单来源除外）。图片、页面跳转、SSE 这类不走 CORS 预检的请求也受这条约束。
+  - 带 `Origin` 时必须与服务地址完全一致，或在 `WECHAT_TOOL_UI_ORIGINS` 白名单里；带 `Referer` 时，它的来源也必须是这两者之一。
+  - `Sec-Fetch-Site: cross-site` 一律拒绝；`same-site` 只有在 `Origin` 属于白名单时才放行。图片、页面跳转、SSE 这类不走 CORS 预检的请求也受这条约束。
+  - 会启动操作的 GET 接口（导入、解密、取密钥、批量下载、选目录、建搜索索引、朋友圈时间线回写等，清单是 `access_control.SIDE_EFFECT_GET_PATHS`）：只要请求带了 `Sec-Fetch-*` 头，就必须是 `Sec-Fetch-Site: same-origin` 且不是页面跳转。这样，别的应用里点开的链接不能触发它们。
   - 跨域（CORS）只对白名单来源开放；上游原来的「任意来源 + 携带凭据」已去掉。
-- `/api/` 的响应带 `Cross-Origin-Resource-Policy: same-origin`，聊天和朋友圈媒体的缓存头由 `public` 改为 `private`。
+- `/api/` 的响应都带 `Cross-Origin-Resource-Policy: same-origin` 和 `X-Content-Type-Options: nosniff`，缓存头里的 `public` 改为 `private`。读令牌、重新生成令牌、连接信息这几个接口的响应带 `Cache-Control: no-store`。
+- **代为抓取网址的接口**（链接 favicon、公众号图片、朋友圈文章封面、`/api/chat/media/proxy_image`、表情下载）统一走 `safe_fetch.py`：
+  - 只抓 http/https；域名解析失败就拒绝，任何一个地址不是公网地址也拒绝；
+  - 连接直接连到校验过的那个地址，`Host` 和 TLS 证书仍按原域名校验；
+  - 每次跳转都重新检查；
+  - 只返回能解码成位图的内容，类型按实际解码结果给出，不用对方声明的类型，SVG 和 HTML 一律不返回。
 - 进程内的工具调用（MCP 工具、AI 助手）通过 ASGI scope 标记识别，网络请求无法伪造。
 - 导出工具不碰账号归档（里面有密钥文件），也不接受调用方指定的目录。
+- 启动脚本 `main.py` 关闭了 uvicorn 的代理头解析（`proxy_headers=False`），对方地址始终是真实的连接地址；环境变量 `FORWARDED_ALLOW_IPS` 也改变不了这一点。
 
-**信任假设**：不带 `Origin`、也不带 `Sec-Fetch-*` 头的本机请求（命令行工具、桌面壳的主进程、本机脚本）会被当作界面放行。也就是说，同一系统账号下的本机进程，以及有权读取页面内容的浏览器扩展，都能像界面一样读到数据。这一点不设防；要防的是其他网站借浏览器读本机接口。
+**信任假设**：不带 `Origin`、`Referer`，也不带 `Sec-Fetch-*` 头的本机请求（命令行工具、桌面壳的主进程、本机脚本）会被当作界面放行。也就是说，同一系统账号下的本机进程，以及有权读取页面内容的浏览器扩展，都能像界面一样读到数据。这一点不设防；要防的是其他网站借浏览器读本机接口。
 
 ## 远程 agent
 
-没有局域网模式。另一台机器上的 agent 要用，就自己开一条加密隧道到本机端口，只暴露 `/mcp`：
+没有局域网模式。另一台机器上的 agent 要用，就开一条**只转发 `/mcp`** 的加密通道到本机端口：
 
-- `tailscale serve`、cloudflared：把隧道的域名加进「设置 → 接口与 MCP → /mcp 额外允许的 Host」（也可以用环境变量 `WECHAT_TOOL_MCP_ALLOWED_HOSTS`，逗号分隔），客户端用隧道地址加 `/mcp`，照常带令牌。
-- `ssh -L 10400:127.0.0.1:10400 <这台电脑>`：远端用 `http://127.0.0.1:10400/mcp`，不用加 Host。
+- **tailscale serve**：`tailscale serve --bg --set-path /mcp http://127.0.0.1:10400/mcp`。客户端地址是 `https://<机器名>.<tailnet>.ts.net/mcp`，照常带令牌。如果请求到达时 `Host` 是 ts.net 域名，就把它加进「设置 → 接口与 MCP → /mcp 额外允许的 Host」（也可以用环境变量 `WECHAT_TOOL_MCP_ALLOWED_HOSTS`，逗号分隔）。
+- **反向代理**（Caddy、nginx、cloudflared）：只为 `/mcp` 这一个路径配转发，其余路径返回 404。例如 nginx 写 `location = /mcp { proxy_pass http://127.0.0.1:10400; }`；cloudflared 的 ingress 规则写 `path: ^/mcp$`，后面跟一条兜底的 `http_status:404`。
+- 「额外允许的 Host」只对 `/mcp` 生效。即使代理配宽了，带转发头的请求也到不了 `/mcp` 以外的路径。
 
-这个设置只对 `/mcp` 生效，不会让隧道访问其余接口。
+**不要用整端口转发**（`ssh -L 10400:127.0.0.1:10400`、`socat` 之类的 TCP 转发）。这类连接在本机看来来自回环地址，`Host` 也是客户端原样填的 `127.0.0.1:端口`，和本机界面没有区别。所以能用这条隧道的人能用完整的本机界面，包括读出令牌。只有在隧道另一端和这台电脑一样可信（就是你自己）时才这样用，而且它不适合交给 agent。
 
 ## 开发时
 
-- 前端开发服务器（如 `localhost:3034`）直连后端时，后端要设 `WECHAT_TOOL_UI_ORIGINS=http://localhost:3034,http://127.0.0.1:3034`，否则浏览器请求会被拒。
-- 因为 `Cross-Origin-Resource-Policy: same-origin`，跨端口开发时图片等媒体不会显示。需要看媒体时，让前端走 Nuxt 的 `/api` 代理（启动 Nuxt 时设 `WECHAT_TOOL_PORT=<后端端口>`，不设 `NUXT_PUBLIC_API_BASE`）；如果请求仍被拒（代理转发了浏览器的 `Origin`），同样把前端地址加进白名单。
+- `WECHAT_TOOL_UI_ORIGINS` 是开发前端的来源白名单（逗号分隔，如 `http://localhost:3000`）。不设时，只有后端自己提供的界面能用。
+- **走 Nuxt 的 `/api` 代理**（桌面版开发模式 `desktop/scripts/dev.cjs` 就是这样，它会自动设好白名单）：Nuxt 开发代理会加 `X-Forwarded-For/Port/Proto`。下面三条同时满足时，这类请求仍按本机界面处理：设置了白名单；转发头只有这三个，且 `X-Forwarded-For` 是单个回环地址；请求的 `Origin` 或 `Referer` 在白名单里。
+- **前端直连后端**：后端地址要写成 `http://localhost:<后端端口>/api`，不要写 `127.0.0.1`。`localhost:3034` 到 `127.0.0.1` 属于跨站，会被拒绝；到 `localhost:<端口>` 是同站，`Origin` 在白名单里就放行。这种方式下图片等媒体不会显示（`Cross-Origin-Resource-Policy: same-origin`）。
 - 默认只返回给模型看的紧凑文本。要在 MCP 结果里附带结构化数据（`structuredContent`），设 `WECHAT_TOOL_MCP_STRUCTURED=1`。有些客户端会把结构化数据整个塞给模型，所以默认关闭。
 - 接口文档（Swagger）：`http://127.0.0.1:<端口>/docs`。
 
