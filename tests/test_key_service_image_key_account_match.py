@@ -348,7 +348,8 @@ class TestKeyServiceImageKeyAccountMatch(unittest.TestCase):
         upsert_mock.assert_not_called()
 
     def test_fetch_remote_keys_can_use_db_storage_path_without_decrypted_output(self) -> None:
-        with TemporaryDirectory() as temp_dir:
+        # Fork: the remote fallback is opt-in in standalone mode.
+        with mock.patch.dict("os.environ", {key_service.ENV_ALLOW_REMOTE_IMAGE_KEY: "1"}), TemporaryDirectory() as temp_dir:
             wxid_dir = Path(temp_dir) / "xwechat_files" / "wxid_demouser000322"
             db_storage_dir = wxid_dir / "db_storage"
             db_storage_dir.mkdir(parents=True, exist_ok=True)

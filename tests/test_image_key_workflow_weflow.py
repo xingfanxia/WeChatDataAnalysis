@@ -280,7 +280,10 @@ def test_verified_derived_cache_is_rechecked_against_newest_template(tmp_path: P
 def test_remote_invalid_key_payload_is_never_persisted(
     tmp_path: Path,
     remote_payload: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # Fork: the remote fallback is opt-in in standalone mode.
+    monkeypatch.setenv(key_service.ENV_ALLOW_REMOTE_IMAGE_KEY, "1")
     wxid_dir = tmp_path / "xwechat_files" / "wxid_demo_abcd"
     (wxid_dir / "db_storage").mkdir(parents=True)
 

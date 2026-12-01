@@ -14,6 +14,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
+from .standalone import is_standalone
+
 ProductEventType = Literal[
     "app_open",
     "database_open",
@@ -128,6 +130,9 @@ def _post_events(
     context: ProductTelemetryContext,
     events: Sequence[dict[str, object]],
 ) -> None:
+    if is_standalone():
+        # Fork: standalone mode never sends product telemetry upstream.
+        raise _PermanentTelemetryRejection
     encoded = json.dumps(
         {"events": list(events)},
         ensure_ascii=True,
@@ -347,6 +352,8 @@ def configure_product_telemetry(
     device_id: bytes,
     build_id: bytes,
 ) -> None:
+    if is_standalone():
+        return
     try:
         _PRODUCT_TELEMETRY.configure(
             license_url=license_url,
@@ -366,6 +373,9 @@ def clear_product_telemetry_context() -> None:
 
 
 def record_product_event(event_type: ProductEventType) -> None:
+    if is_standalone():
+        # Fork: no event queue and no sender thread in standalone mode.
+        return
     try:
         _PRODUCT_TELEMETRY.record(event_type)
     except Exception:  # noqa: BLE001 - recording is outside the product hot path.

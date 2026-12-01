@@ -29,6 +29,7 @@ from typing import Any, Dict, Optional, Tuple
 import httpx
 
 from .app_paths import get_data_dir
+from .standalone import is_standalone
 from .key_service import (
     _resolve_wxid_dir_for_image_key,
     get_wechat_internal_global_config,
@@ -296,6 +297,26 @@ def _write_settings(settings: Dict[str, Any]) -> None:
 def is_cdn_download_enabled() -> bool:
     """是否启用「本地缺原图时自动从 CDN 获取」。默认关闭。"""
     return bool(_read_settings().get("enabled", False))
+
+
+def standalone_implicit_download_allowed(account: Optional[str]) -> bool:
+    """Fork: may an image request (not the plan window) contact WxCDN?
+
+    In standalone mode WxCDN is used only after an explicit opt-in: the
+    "auto-fetch from CDN" setting, or a plan-window connect that stored a token.
+    Without that, "try loading the large image" stays local and never uploads
+    WeChat's config files to the WxCDN worker.
+    """
+    if not is_standalone():
+        return True
+    if is_cdn_download_enabled():
+        return True
+    try:
+        wxid, _ = _resolve_wxid(account)
+        state = _get_state(wxid)
+    except Exception:  # noqa: BLE001 - unresolved account means no opt-in
+        return False
+    return bool(state.get("token") or state.get("account"))
 
 
 def set_cdn_download_enabled(enabled: bool) -> None:

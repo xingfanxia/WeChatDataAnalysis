@@ -17,6 +17,7 @@ const {
   assertWindowsNativeAsrCapability,
   windowsNativeAsrManifestErrors,
 } = require("../src/windows-native-asr-capability.cjs");
+const { isForkStandalone } = require("../src/fork-standalone.cjs");
 
 const repoRoot = path.resolve(__dirname, "..", "..");
 const entry = path.join(repoRoot, "src", "wechat_decrypt_tool", "backend_entry.py");
@@ -600,12 +601,19 @@ function main() {
   fs.mkdirSync(workDir, { recursive: true });
   fs.mkdirSync(specDir, { recursive: true });
 
-  const integrityNativeBinary = buildIntegrityNativeBinary();
+  // Fork: standalone builds bundle none of upstream's closed or private
+  // components (native core, macOS Xkey helper, wce_integrity).
+  const forkStandalone = isForkStandalone();
+  const integrityNativeBinary = forkStandalone ? null : buildIntegrityNativeBinary();
   prepareRuntimeNativeDir(nativeDir, runtimeNativeDir);
-  stageNativeCoreArtifacts();
-  stageMacosXkeyArtifacts({ destinationNativeDir: runtimeNativeDir });
-  validateRuntimeNativeHelpers(runtimeNativeDir);
-  runIntegrityPreflight(process.env, integrityNativeBinary);
+  if (forkStandalone) {
+    console.log("[fork] standalone backend: skipping native core, macOS Xkey helper and wce_integrity");
+  } else {
+    stageNativeCoreArtifacts();
+    stageMacosXkeyArtifacts({ destinationNativeDir: runtimeNativeDir });
+    validateRuntimeNativeHelpers(runtimeNativeDir);
+    runIntegrityPreflight(process.env, integrityNativeBinary);
+  }
 
   const desktopPackageJsonPath = path.join(repoRoot, "desktop", "package.json");
   let desktopVersion = "1.3.0";

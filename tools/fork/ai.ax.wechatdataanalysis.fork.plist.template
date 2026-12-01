@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Fork: LaunchAgent template for the WeChatDataAnalysis fork backend.
+  tools/fork/launchagent.sh fills the @PLACEHOLDERS@ and installs it to
+  ~/Library/LaunchAgents/ai.ax.wechatdataanalysis.fork.plist.
+  See docs/fork/running.md.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>ai.ax.wechatdataanalysis.fork</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>@REPO_ROOT@/tools/fork/service.sh</string>
+    <string>run</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>@REPO_ROOT@</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>WDA_FORK_DATA_DIR</key>
+    <string>@DATA_DIR@</string>
+    <key>WDA_FORK_PORT</key>
+    <string>@PORT@</string>
+    <!-- Directories of node (Moments media decoding) and ffmpeg found at install time. -->
+    <key>PATH</key>
+    <string>@PATH@</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <!-- Restart after a crash, not after `service.sh stop` (clean exit). -->
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+  <key>StandardOutPath</key>
+  <string>@LOG_FILE@</string>
+  <key>StandardErrorPath</key>
+  <string>@LOG_FILE@</string>
+</dict>
+</plist>

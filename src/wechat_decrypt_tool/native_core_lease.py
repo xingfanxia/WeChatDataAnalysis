@@ -39,6 +39,7 @@ from .native_core_telemetry import (
     clear_product_telemetry_context,
     configure_product_telemetry,
 )
+from .standalone import is_standalone
 
 
 ENV_LICENSE_URL = "WECHAT_TOOL_NATIVE_CORE_LICENSE_URL"
@@ -499,6 +500,11 @@ def _post_json(
     body: dict[str, object],
     operation: str,
 ) -> dict[str, object]:
+    if is_standalone():
+        # Fork: standalone mode never contacts upstream's licence service.
+        raise NativeCoreUnavailableError(
+            "Standalone mode does not contact the native core license service."
+        )
     encoded_body = json.dumps(body, separators=(",", ":")).encode("utf-8")
     headers = {
         "Accept": "application/json",

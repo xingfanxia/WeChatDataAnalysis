@@ -28,6 +28,10 @@ from typing import Optional, List, Dict, Any
 from dataclasses import dataclass
 from packaging import version as pkg_version  # 建议使用 packaging 库处理版本比较
 from .wechat_detection import detect_wechat_installation, parse_global_config
+from .standalone import is_standalone
+
+# Fork: opt-in for the remote image-key fallback in standalone mode.
+ENV_ALLOW_REMOTE_IMAGE_KEY = "WECHAT_TOOL_ALLOW_REMOTE_IMAGE_KEY"
 from .dll_key_scan import extract_xor_keys_from_dll
 from .image_key_resolver import (
     ImageKeyResolution,
@@ -1438,6 +1442,14 @@ async def fetch_and_save_remote_keys(
         db_storage_path=db_storage_path,
     )
     wxid = wx_id_dir.name
+
+    if is_standalone() and os.environ.get(ENV_ALLOW_REMOTE_IMAGE_KEY, "").strip() != "1":
+        # Fork: this uploads WeChat's global_config files to a third-party
+        # service; standalone mode only does it on explicit opt-in.
+        raise RuntimeError(
+            "本地没有解析出图片密钥。独立模式默认不把微信配置文件发给远程解析服务"
+            f"（view.free.c3o.re）；确需使用请设置环境变量 {ENV_ALLOW_REMOTE_IMAGE_KEY}=1 后重启后端。"
+        )
 
     url = "https://view.free.c3o.re/api/key"
     data = {"weixinIDFolder": wxid}

@@ -362,6 +362,8 @@ class TestChatMediaImageCacheUpgrade(unittest.TestCase):
                 downloader = AsyncMock(return_value=remote_original)
                 with (
                     patch.object(chat_media.cdn_image_service, "is_cdn_download_enabled", return_value=False),
+                    # Fork: standalone mode needs a WxCDN opt-in (plan-window connect) first.
+                    patch.object(chat_media.cdn_image_service, "standalone_implicit_download_allowed", return_value=True),
                     patch.object(
                         chat_media,
                         "_lookup_image_cdn_download_info",
@@ -399,7 +401,7 @@ class TestChatMediaImageCacheUpgrade(unittest.TestCase):
                 else:
                     os.environ["WECHAT_TOOL_DATA_DIR"] = prev_data
 
-    def _run_cdn_error_case(self, error, *, expected_status: int):
+    def _run_cdn_error_case(self, error, *, expected_status: int, wxcdn_opted_in: bool = True):
         """走「显式加载大图 → 本地只有缩略图 → CDN」链路，让下载器抛出给定错误。"""
         with TemporaryDirectory() as td:
             root = Path(td)
@@ -427,6 +429,12 @@ class TestChatMediaImageCacheUpgrade(unittest.TestCase):
                 downloader = AsyncMock(side_effect=error)
                 with (
                     patch.object(chat_media.cdn_image_service, "is_cdn_download_enabled", return_value=False),
+                    # Fork: standalone mode needs a WxCDN opt-in (plan-window connect) first.
+                    patch.object(
+                        chat_media.cdn_image_service,
+                        "standalone_implicit_download_allowed",
+                        return_value=wxcdn_opted_in,
+                    ),
                     patch.object(
                         chat_media,
                         "_lookup_image_cdn_download_info",
@@ -447,7 +455,10 @@ class TestChatMediaImageCacheUpgrade(unittest.TestCase):
                         },
                     )
                 self.assertEqual(resp.status_code, expected_status)
-                downloader.assert_awaited_once()
+                if wxcdn_opted_in:
+                    downloader.assert_awaited_once()
+                else:
+                    downloader.assert_not_awaited()
                 return resp
             finally:
                 try:
@@ -496,6 +507,16 @@ class TestChatMediaImageCacheUpgrade(unittest.TestCase):
         from wechat_decrypt_tool import cdn_image_service
 
         self._run_cdn_error_case(cdn_image_service.CdnError("boom", code="network_error"), expected_status=404)
+
+    def test_fork_explicit_request_without_wxcdn_opt_in_stays_local(self):
+        """Fork: "尝试加载大图" never contacts WxCDN before the user opted in."""
+        from wechat_decrypt_tool import cdn_image_service
+
+        self._run_cdn_error_case(
+            cdn_image_service.CdnError("must not be called"),
+            expected_status=404,
+            wxcdn_opted_in=False,
+        )
 
     def test_explicit_large_image_request_keeps_local_high_variant_before_cdn(self):
         with TemporaryDirectory() as td:

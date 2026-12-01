@@ -6,6 +6,14 @@ const {
   applySourceRuntimeEnvironment,
   ensureSourceNativeCore,
 } = require("../src/source-native-core-bootstrap.cjs");
+const {
+  FORK_DEFAULT_BACKEND_PORT,
+  isForkStandalone,
+  withDevUiOrigins,
+} = require("../src/fork-standalone.cjs");
+
+// Fork: standalone mode never downloads upstream's source native core.
+const FORK_STANDALONE = isForkStandalone();
 
 const repoRoot = path.resolve(__dirname, "..", "..");
 const frontendDir = path.join(repoRoot, "frontend");
@@ -60,7 +68,7 @@ async function choosePort({ label, envName, preferredPort, host, searchLimit = 2
     return preferredPort;
   }
 
-  const startPort = envName === "NUXT_PORT" ? 3000 : 10392;
+  const startPort = envName === "NUXT_PORT" ? 3000 : (FORK_STANDALONE ? FORK_DEFAULT_BACKEND_PORT : 10392);
   for (let port = startPort; port <= startPort + searchLimit; port += 1) {
     if (await isPortAvailable(port, host)) return port;
   }
@@ -118,7 +126,9 @@ function spawnLogged(command, args, options, prefix) {
 async function main() {
   // Resolve the pinned public source runtime before starting any child process.
   // Packaged apps use their sealed resources and never enter here.
-  const sourceNativeCore = ensureSourceNativeCore({ env: process.env });
+  const sourceNativeCore = FORK_STANDALONE
+    ? { nativeDir: null, reason: "fork-standalone" }
+    : ensureSourceNativeCore({ env: process.env });
   const frontendHost = String(process.env.NUXT_HOST || "127.0.0.1").trim() || "127.0.0.1";
   const requestedFrontendPort = parsePort(process.env.NUXT_PORT);
   const requestedBackendPort = parsePort(process.env.WECHAT_TOOL_PORT);
@@ -145,6 +155,11 @@ async function main() {
     NUXT_PORT: String(frontendPort),
     WECHAT_TOOL_PORT: String(backendPort),
     ELECTRON_START_URL: startUrl,
+    // Fork: the backend only trusts listed UI origins (docs/fork/agent-access.md).
+    WECHAT_TOOL_UI_ORIGINS: withDevUiOrigins(process.env.WECHAT_TOOL_UI_ORIGINS, {
+      host: frontendHost,
+      port: frontendPort,
+    }),
   };
   if (sourceNativeCore.nativeDir) {
     applySourceRuntimeEnvironment(sharedEnv, sourceNativeCore);

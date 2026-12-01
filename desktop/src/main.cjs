@@ -58,10 +58,21 @@ const {
   resolvePrivatePkiRuntime,
 } = require("./windows-private-pki-runtime.cjs");
 const { ensureMacosPrivatePkiTrust } = require("./macos-private-pki-runtime.cjs");
+const {
+  FORK_DEFAULT_BACKEND_PORT,
+  applyForkAppIdentity,
+  isForkStandalone,
+} = require("./fork-standalone.cjs");
+
+// Fork: standalone mode (default) runs without upstream's native core, updater
+// and private PKI, under its own name, userData directory and port.
+const FORK_STANDALONE = isForkStandalone();
+if (FORK_STANDALONE) applyForkAppIdentity(app);
 
 const DEFAULT_BACKEND_HOST = "127.0.0.1";
 const LAN_BACKEND_HOST = "0.0.0.0";
-const DEFAULT_BACKEND_PORT = parsePort(process.env.WECHAT_TOOL_PORT) ?? 10392;
+const DEFAULT_BACKEND_PORT =
+  parsePort(process.env.WECHAT_TOOL_PORT) ?? (FORK_STANDALONE ? FORK_DEFAULT_BACKEND_PORT : 10392);
 const DESKTOP_TITLEBAR_HEIGHT = 32;
 
 let backendProc = null;
@@ -257,6 +268,17 @@ async function chooseAvailablePort(preferredPort, host) {
 }
 
 async function ensureBackendPortAvailableOnStartup() {
+  if (FORK_STANDALONE) {
+    // Fork: keep the fixed port. Moving to another port would start a second
+    // backend on the same data directory as tools/fork/service.sh.
+    const port = getBackendPort();
+    if (!(await isPortAvailable(port, getBackendBindHost()))) {
+      throw new Error(
+        `端口 ${port} 已被占用。若是 fork 后台服务在运行，请直接用浏览器打开 http://127.0.0.1:${port}/ ，或先执行 tools/fork/service.sh stop 再启动桌面版。`
+      );
+    }
+    return port;
+  }
   // Avoid surprising behavior in dev: the frontend dev server expects a stable backend port.
   if (!app.isPackaged) return getBackendPort();
 
@@ -1235,6 +1257,14 @@ let autoUpdateEnabledCache = null;
 function isAutoUpdateEnabled() {
   if (autoUpdateEnabledCache != null) return !!autoUpdateEnabledCache;
 
+  if (FORK_STANDALONE) {
+    // Fork: upstream's feed would replace this build with one that needs the
+    // closed native core. The fork build ships no app-update.yml either.
+    autoUpdateEnabledCache = false;
+    logMain("[main] auto-update disabled: fork standalone build");
+    return false;
+  }
+
   const forced = parseEnvBool(process.env.AUTO_UPDATE_ENABLED);
   let enabled = forced != null ? forced : !!app.isPackaged;
   if (enabled && !autoUpdater) {
@@ -2068,7 +2098,14 @@ function startBackend() {
   // Never turn the backend (or the Electron main process) globally into Node.
   // Python scopes this flag to the single WASM helper subprocess.
   delete env.ELECTRON_RUN_AS_NODE;
-  configureNativeCoreRuntime(env);
+  if (FORK_STANDALONE) {
+    // Fork: no native core to locate, download or verify; the backend reads
+    // decrypted sqlite (src/wechat_decrypt_tool/standalone.py).
+    env.WECHAT_TOOL_STANDALONE = "1";
+    logMain("[native-core] skipped: fork standalone mode");
+  } else {
+    configureNativeCoreRuntime(env);
+  }
   clearLegacyWcdbEnvironment(env);
   logMain(
     `[main] startBackend packaged=${app.isPackaged} port=${env.WECHAT_TOOL_PORT} dataDir=${env.WECHAT_TOOL_DATA_DIR} outputDir=${env.WECHAT_TOOL_OUTPUT_DIR}`
@@ -2109,12 +2146,16 @@ function startBackend() {
     // pytest/Pygments download before Python is even launched.
     const voiceExtras = ["--extra", "voice-transcription"];
     if (env.WECHAT_TOOL_QWEN_GPU === "1") voiceExtras.push("--extra", "voice-transcription-gpu");
-    backendProc = spawn("uv", ["run", "--no-dev", ...voiceExtras, "main.py"], {
+    const spawnOptions = {
       cwd: repoRoot(),
       env,
       stdio: "inherit",
       windowsHide: true,
-    });
+    };
+    // Fork: use the already-synced project environment as-is (AGENTS.md).
+    backendProc = FORK_STANDALONE
+      ? spawn("uv", ["run", "--no-sync", "main.py"], spawnOptions)
+      : spawn("uv", ["run", "--no-dev", ...voiceExtras, "main.py"], spawnOptions);
   }
 
   const proc = backendProc;
@@ -3235,7 +3276,8 @@ async function ensureBackendReadyWithFallback() {
     // Only change ports when the failed port cannot be bound. A PyInstaller onefile
     // cold start leaves it available while extracting and must be given more time,
     // not mistaken for a port conflict.
-    if (app.isPackaged) {
+    // Fork: the port is fixed (see ensureBackendPortAvailableOnStartup).
+    if (app.isPackaged && !FORK_STANDALONE) {
       const prevPort = getBackendPort();
       const bindHost = getBackendBindHost();
       const portAvailableAfterFailure = await isPortAvailable(prevPort, bindHost);
@@ -3320,10 +3362,12 @@ async function ensureMainWindowReady() {
 
 async function main() {
   await app.whenReady();
-  if (app.isPackaged && process.platform === "win32") {
+  // Fork: no private-PKI trust bootstrap (it installs upstream's root
+  // certificate into the user's keychain).
+  if (app.isPackaged && process.platform === "win32" && !FORK_STANDALONE) {
     resolvePrivatePkiRuntime(process.resourcesPath);
   }
-  if (app.isPackaged && process.platform === "darwin") {
+  if (app.isPackaged && process.platform === "darwin" && !FORK_STANDALONE) {
     const evidence = ensureMacosPrivatePkiTrust({
       executablePath: process.execPath,
       resourcesPath: process.resourcesPath,
