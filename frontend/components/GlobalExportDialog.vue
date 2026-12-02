@@ -109,6 +109,57 @@
                   <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m4 10 4 4 8-8" /></svg>
                 </span>
               </label>
+
+              <label
+                class="app-export-choice"
+                style="grid-column: 1 / -1"
+                :class="{ 'is-active': includeMedia }"
+              >
+                <input v-model="includeMedia" type="checkbox" class="sr-only" />
+                <span class="app-export-choice__icon">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="3" y="5" width="18" height="14" rx="2" />
+                    <circle cx="8.5" cy="10" r="1.5" />
+                    <path d="m21 15-5-5L5 19" />
+                  </svg>
+                </span>
+                <span class="app-export-choice__copy">
+                  <strong>微信媒体</strong>
+                  <p>从微信自己的目录读取聊天图片、视频（含封面）、文件和朋友圈本地缓存，图片在导出时解密。归档会大很多，导入后不需要微信目录和密钥也能显示。</p>
+                </span>
+                <span class="app-export-radio-check" aria-hidden="true">
+                  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m4 10 4 4 8-8" /></svg>
+                </span>
+              </label>
+            </div>
+
+            <div v-if="includeMedia" class="app-export-field">
+              <div class="app-export-field__label">
+                <h4>微信媒体类别</h4>
+                <span v-if="mediaEstimateLoading">正在估算大小…</span>
+                <span v-else-if="mediaEstimate?.available">已选 {{ selectedMediaTotals.files }} 个文件，约 {{ formatBytes(selectedMediaTotals.bytes) }}</span>
+              </div>
+              <div class="app-export-type-grid" style="grid-template-columns: repeat(2, minmax(0, 1fr))">
+                <label
+                  v-for="kind in ARCHIVE_MEDIA_KINDS"
+                  :key="kind.key"
+                  class="app-export-type-option"
+                  :class="{ 'is-active': mediaKinds.includes(kind.key) }"
+                  :title="kind.hint"
+                >
+                  <input v-model="mediaKinds" type="checkbox" :value="kind.key" class="sr-only" />
+                  <span class="app-export-checkbox" aria-hidden="true">
+                    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m4 10 4 4 8-8" /></svg>
+                  </span>
+                  <span>{{ kind.label }}</span>
+                  <small v-if="mediaEstimate?.available" style="margin-left: auto">
+                    {{ archiveMediaKindTotals(mediaEstimate, kind.key).files }} 个 · {{ formatBytes(archiveMediaKindTotals(mediaEstimate, kind.key).bytes) }}
+                  </small>
+                </label>
+              </div>
+              <p v-if="mediaEstimateError || (mediaEstimate && !mediaEstimate.available)" class="app-export-progress-note">
+                {{ mediaEstimateError || mediaEstimate.reason }}
+              </p>
             </div>
           </section>
 
@@ -212,6 +263,14 @@
 <script setup>
 import { storeToRefs } from 'pinia'
 import { useChatAccountsStore } from '~/stores/chatAccounts'
+import {
+  ARCHIVE_MEDIA_KINDS,
+  archiveMediaKindTotals,
+  archiveMediaKindsForRequest,
+  archiveMediaResultText,
+  defaultArchiveMediaKinds,
+  selectedArchiveMediaTotals
+} from '~/lib/archive-media'
 
 const props = defineProps({
   open: { type: Boolean, default: false }
@@ -231,6 +290,12 @@ const exportFolder = ref('')
 const exportFolderHandle = ref(null)
 const includeDatabases = ref(true)
 const includeResources = ref(true)
+const includeMedia = ref(false)
+const mediaKinds = ref(defaultArchiveMediaKinds())
+const mediaEstimate = ref(null)
+const mediaEstimateAccount = ref('')
+const mediaEstimateLoading = ref(false)
+const mediaEstimateError = ref('')
 const task = ref(null)
 const currentExportId = ref('')
 const cancelRequested = ref(false)
@@ -250,13 +315,46 @@ const hasExportTarget = computed(() => {
     : !!exportFolderHandle.value
 })
 
-const hasSelectedContent = computed(() => !!includeDatabases.value || !!includeResources.value)
+const mediaSelected = computed(() => !!includeMedia.value && mediaKinds.value.length > 0)
+
+const hasSelectedContent = computed(() => !!includeDatabases.value || !!includeResources.value || mediaSelected.value)
+
+const selectedMediaTotals = computed(() => selectedArchiveMediaTotals(mediaEstimate.value, mediaKinds.value))
 
 const contentSummary = computed(() => {
-  if (includeDatabases.value && includeResources.value) return '数据库 + 资源文件'
-  if (includeDatabases.value) return '仅数据库'
-  if (includeResources.value) return '仅资源文件'
-  return '未选择内容'
+  let summary = '未选择内容'
+  if (includeDatabases.value && includeResources.value) summary = '数据库 + 资源文件'
+  else if (includeDatabases.value) summary = '仅数据库'
+  else if (includeResources.value) summary = '仅资源文件'
+  if (!mediaSelected.value) return summary
+  return summary === '未选择内容' ? '仅微信媒体' : `${summary.replace(/^仅/, '')} + 微信媒体`
+})
+
+const loadMediaEstimate = async () => {
+  const account = String(selectedAccount.value || '').trim()
+  if (!account || mediaEstimateLoading.value) return
+  if (mediaEstimate.value && mediaEstimateAccount.value === account) return
+  mediaEstimateLoading.value = true
+  mediaEstimateError.value = ''
+  try {
+    mediaEstimate.value = await api.getAccountArchiveMediaEstimate(account)
+    mediaEstimateAccount.value = account
+  } catch (error) {
+    mediaEstimate.value = null
+    mediaEstimateError.value = error?.message || '估算微信媒体大小失败。'
+  } finally {
+    mediaEstimateLoading.value = false
+  }
+}
+
+watch(includeMedia, (enabled) => {
+  if (enabled) loadMediaEstimate()
+})
+
+watch(selectedAccount, () => {
+  mediaEstimate.value = null
+  mediaEstimateAccount.value = ''
+  if (includeMedia.value) loadMediaEstimate()
 })
 
 const canStartExport = computed(() => {
@@ -420,7 +518,7 @@ const validateSelections = () => {
   const errors = []
   if (!selectedAccount.value) errors.push('未选择账号。')
   if (!hasExportTarget.value) errors.push('请先选择导出目录。')
-  if (!hasSelectedContent.value) errors.push('请至少选择数据库或资源文件。')
+  if (!hasSelectedContent.value) errors.push('请至少选择数据库、资源文件或微信媒体。')
   return errors
 }
 
@@ -431,6 +529,7 @@ const translateArchiveMessage = (message) => {
     .replace('Waiting to start...', '等待开始...')
     .replace('Preparing export...', '正在准备导出...')
     .replace('Scanning export content...', '正在扫描导出内容...')
+    .replace('Scanning WeChat media...', '正在扫描微信媒体...')
     .replace('Calculating total archive size.', '\u6b63\u5728\u8ba1\u7b97\u5f52\u6863\u603b\u5927\u5c0f\u3002')
     .replace('Preparing database and resource file list.', '正在准备数据库和资源文件列表。')
     .replace('Scanning resource files...', '正在扫描资源文件...')
@@ -445,6 +544,7 @@ const translateArchiveMessage = (message) => {
     .replace('Finalizing ZIP archive...', '正在完成 ZIP 归档...')
     .replace('Moving archive to target folder.', '正在移动归档到目标目录。')
     .replace('Export completed.', '导出完成。')
+    .replace(/Exported (\d+) database files, (\d+) resource files and (\d+) WeChat media files \((\d+) skipped\)\./, '已导出 $1 个数据库文件、$2 个资源文件和 $3 个微信媒体文件（$4 个跳过）。')
     .replace(/Exported (\d+) database files and (\d+) resource files\./, '已导出 $1 个数据库文件和 $2 个资源文件。')
     .replace('Cancelling export...', '正在取消导出...')
     .replace('Waiting for the current file operation to stop.', '正在等待当前文件写入停止。')
@@ -539,7 +639,9 @@ const startExport = async () => {
       output_dir: isDesktopExportRuntime() ? String(exportFolder.value || '').trim() : null,
       include_databases: !!includeDatabases.value,
       include_resources: !!includeResources.value,
-      file_name: fileName
+      file_name: fileName,
+      include_media: mediaSelected.value,
+      media_kinds: mediaSelected.value ? archiveMediaKindsForRequest(mediaKinds.value) : null
     })
 
     const createdJob = createResponse?.job || {}
@@ -559,7 +661,8 @@ const startExport = async () => {
     }
 
     const resultFileName = String(finalJob.fileName || fileName).trim()
-    task.value.detail = `打包完成：数据库 ${Number(finalJob.databaseCount || 0)} 个，资源文件 ${Number(finalJob.resourceFileCount || 0)} 个，总计 ${formatBytes(finalJob.totalBytes || 0)}。`
+    const mediaText = archiveMediaResultText(finalJob)
+    task.value.detail = `打包完成：数据库 ${Number(finalJob.databaseCount || 0)} 个，资源文件 ${Number(finalJob.resourceFileCount || 0)} 个${mediaText ? `，${mediaText}` : ''}，总计 ${formatBytes(finalJob.totalBytes || 0)}。`
 
     if (isDesktopExportRuntime()) {
       task.value.outputPath = String(finalJob.zipPath || '').trim()

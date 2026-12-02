@@ -9,6 +9,7 @@ import sqlite3
 import asyncio
 import stat
 import tempfile
+import time
 import zipfile
 from datetime import datetime
 from pathlib import Path, PurePosixPath
@@ -411,6 +412,12 @@ def _extract_import_archive(import_path: Path, destination: Path, check_cancel) 
                         break
                     output.write(chunk)
                     digest.update(chunk)
+            try:
+                # Fork: keep the archived modification time; Moments cache lookups match files by it.
+                modified = time.mktime(item.date_time + (0, 0, -1))
+                os.utime(target, (modified, modified))
+            except (OverflowError, OSError, ValueError):
+                pass
             expected = expected_hashes.get(name)
             if expected and digest.hexdigest() != expected:
                 raise RuntimeError(f"归档文件校验失败: {name}")
