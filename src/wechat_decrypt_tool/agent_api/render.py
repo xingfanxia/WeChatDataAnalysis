@@ -117,12 +117,10 @@ _RECORD_FIELDS = {"sourcename", "sourcetime", "datadesc", "datatitle", "datafmt"
 _RECORD_BINDING_FIELDS = {"fullmd5", "thumbfullmd5", "md5", "datatitle", "datasize"}
 
 
-_CDATA_RE = re.compile(r"(<!\[CDATA\[.*?\]\]>)", re.DOTALL)
-_XML_DECL_RE = re.compile(r"<\?xml\b[^>]*?\?>", re.IGNORECASE)
+_XML_NAME_START = re.compile(r"[A-Za-z_:]")
 _BAD_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 _BARE_AMP_RE = re.compile(r"&(?!#[0-9]{1,7};|#x[0-9A-Fa-f]{1,6};|[A-Za-z][A-Za-z0-9]{0,31};)")
 _NAMED_ENTITY_RE = re.compile(r"&([A-Za-z][A-Za-z0-9]{0,31});")
-_STRAY_LT_RE = re.compile(r"<(?![A-Za-z_:/!?])")
 
 
 def _named_entity(match: re.Match[str]) -> str:
@@ -133,27 +131,71 @@ def _named_entity(match: re.Match[str]) -> str:
     return "".join(f"&#{ord(c)};" for c in char) if char else f"&amp;{name};"
 
 
-def _repair_text_only(text: str) -> str:
-    """Fix what WeChat leaves unescaped in record text, in ways that can only produce text, never elements.
+def _repair_character_data(chunk: str) -> str:
+    chunk = _BAD_CONTROL_RE.sub(" ", chunk)
+    chunk = _BARE_AMP_RE.sub("&amp;", chunk)
+    return _NAMED_ENTITY_RE.sub(_named_entity, chunk)
 
-    Outside CDATA sections: XML declarations are dropped (nested records repeat them), control characters
-    XML forbids become spaces, an `&` that starts no reference becomes `&amp;` (URLs with `?a=1&b=2`), an HTML
-    named entity becomes its numeric reference, and a `<` that cannot start markup becomes `&lt;`. A `<`
-    followed by a name is left alone: if it is not real markup the parse fails and the record is refused.
+
+def _repair_for_display(text: str) -> str:
+    """One left-to-right pass that repairs character data only (display path, never used to bind a file).
+
+    Markup is copied as it is: tags (up to their `>`, quotes respected), comments, CDATA sections and
+    processing instructions; an XML declaration found where markup may start is dropped (nested records
+    repeat it). Between markup: control characters XML forbids become spaces, an `&` that starts no reference
+    becomes `&amp;`, an HTML named entity becomes its numeric reference, and a `<` that cannot start markup
+    (not followed by a name character, `/`, `!` or `?`) becomes `&lt;`. An unterminated construct ends the
+    pass (the rest is copied and the parse then fails). Every search starts where the last one ended.
     """
 
-    parts = _CDATA_RE.split(text)
-    for i in range(0, len(parts), 2):  # even indexes are outside CDATA
-        part = _XML_DECL_RE.sub("", parts[i])
-        part = _BAD_CONTROL_RE.sub(" ", part)
-        part = _BARE_AMP_RE.sub("&amp;", part)
-        part = _NAMED_ENTITY_RE.sub(_named_entity, part)
-        parts[i] = _STRAY_LT_RE.sub("&lt;", part)
-    return "".join(parts)
+    out: list[str] = []
+    i, n = 0, len(text)
+    while i < n:
+        j = text.find("<", i)
+        out.append(_repair_character_data(text[i:j if j >= 0 else n]))
+        if j < 0:
+            break
+        rest = text[j + 1:j + 2]
+        if text.startswith("<![CDATA[", j):
+            close = text.find("]]>", j + 9)
+            end = close + 3
+        elif text.startswith("<!--", j):
+            close = text.find("-->", j + 4)
+            end = close + 3
+        elif rest == "?":
+            close = text.find("?>", j + 2)
+            end = close + 2
+            if close >= 0 and re.match(r"<\?xml[\s?]", text[j:j + 6], re.IGNORECASE):
+                i = end  # an XML declaration: dropped
+                continue
+        elif rest == "/" or rest == "!" or (rest and _XML_NAME_START.match(rest)):
+            close, quote, k = -1, "", j + 1
+            while k < n:  # the tag runs to the first `>` outside a quoted attribute value
+                ch = text[k]
+                if quote:
+                    if ch == quote:
+                        quote = ""
+                elif ch in "\"'":
+                    quote = ch
+                elif ch == ">":
+                    close = k
+                    break
+                k += 1
+            end = close + 1
+        else:
+            out.append("&lt;")
+            i = j + 1
+            continue
+        if close < 0:
+            out.append(text[j:])
+            break
+        out.append(text[j:end])
+        i = end
+    return "".join(out)
 
 
 def _record_document(record_xml: str) -> bytes:
-    """The record as XML bytes: stored as is (`<recordinfo>…`) or escaped once as text (`&lt;recordinfo&gt;…`)."""
+    """Display path: the payload the app parsed, as XML bytes (one level of escaping undone; text repairs)."""
 
     from .file_text import Refused, parse_xml
 
@@ -161,33 +203,26 @@ def _record_document(record_xml: str) -> bytes:
     if len(text) > RECORD_XML_MAX_CHARS:
         raise RecordError("The forwarded chat history is too large to read.")
     if text.startswith("&lt;"):
-        # One level of XML escaping (the payload kept as text, not CDATA): decode it as XML character data.
+        # One level of XML escaping (kept as text, not CDATA): decoded once, and it must be text only.
         decoded: list[str] = []
+
+        def no_markup(name: str, _attrs: dict[str, str]) -> None:
+            if name != "r" or decoded:
+                raise RecordError("The forwarded chat history mixes text and markup.")
+
         try:
-            parse_xml(("<r>" + text + "</r>").encode("utf-8"), chars=decoded.append)
+            parse_xml(("<r>" + text + "</r>").encode("utf-8"), start=no_markup, chars=decoded.append, encoding="UTF-8")
         except Refused as exc:
             raise RecordError("The forwarded chat history is not well-formed XML.") from exc
         text = "".join(decoded).strip()
-    return _repair_text_only(text).strip().encode("utf-8")
+    return _repair_for_display(text).strip().encode("utf-8")
 
 
-def parse_record(record_xml: str, limit: int = 200) -> tuple[int, list[dict[str, str]]]:
-    """(number of items, the first `limit` items) of a forwarded chat-history payload.
-
-    Structured, not searched: the payload must be `<recordinfo>` with `<datalist>`
-    children holding `<dataitem>` elements (DTDs and entity declarations refused,
-    size, depth and element count capped). Before parsing, only text-level repairs
-    are made (`_repair_text_only`); they cannot create or move an element. An item's number is its position among
-    those top-level `dataitem`s; its type is the `datatype` attribute; every field
-    is the text directly inside that item's own child element of that name.
-    Anything deeper (a nested forwarded record, markup inside a description) and
-    anything that is text (CDATA, escaped tags) is never read as a field.
-    Raises RecordError when the payload does not parse or has another shape.
-    """
+def _parse_record_bytes(data: bytes, limit: int) -> tuple[int, list[dict[str, str]]]:
+    """Items of a record document: top-level `recordinfo/datalist/dataitem` elements and their direct fields."""
 
     from .file_text import Refused, parse_xml
 
-    data = _record_document(record_xml)
     path: list[str] = []
     items: list[dict[str, str]] = []
     state: dict[str, Any] = {"count": 0, "elements": 0, "item": None, "field": None, "buf": [], "seen": set(), "dup": set()}
@@ -230,12 +265,107 @@ def parse_record(record_xml: str, limit: int = 200) -> tuple[int, list[dict[str,
             state["buf"].append(text)
 
     try:
-        parse_xml(data, start=start, end=end, chars=chars)
+        parse_xml(data, start=start, end=end, chars=chars, encoding="UTF-8")
     except Refused as exc:
         raise RecordError("The forwarded chat history is not well-formed XML.") from exc
-    if not path and state["elements"] == 0:
-        raise RecordError("This is not a forwarded chat history.")
     return state["count"], items
+
+
+def parse_record(record_xml: str, limit: int = 200) -> tuple[int, list[dict[str, str]]]:
+    """Display path: (number of items, the first `limit` items) of the payload the app's message parser kept.
+
+    That payload has been through the app's own decoding (which can unescape the whole message and drops
+    CDATA markers), so it is only shown, never used to choose a file: see `stored_record_items`. Character
+    data is repaired for display (`_repair_for_display`); the result is parsed like a stored record.
+    Raises RecordError when it still does not parse.
+    """
+
+    return _parse_record_bytes(_record_document(record_xml), limit)
+
+
+def parse_record_document(document: str, limit: int = 200) -> tuple[int, list[dict[str, str]]]:
+    """Binding path: a record document exactly as stored, parsed strictly (no repairs, no unescaping).
+
+    The document must be `<recordinfo>` with `<datalist>` children holding `<dataitem>` elements (DTDs and
+    entity declarations refused; size, depth and element count capped). An item's number is its position
+    among those top-level `dataitem`s; its type is the `datatype` attribute; every field is the text directly
+    inside that item's own child element of that name. Anything deeper (a nested forwarded record, markup in
+    a description) and anything that is text (CDATA, escaped tags) is never a field; a binding field given
+    twice in one item counts as missing. Raises RecordError when the document is not exactly that.
+    """
+
+    if len(document) > RECORD_XML_MAX_CHARS:
+        raise RecordError("The forwarded chat history is too large to read.")
+    return _parse_record_bytes(document.strip().encode("utf-8"), limit)
+
+
+_SENDER_PREFIX_RE = re.compile(r"[A-Za-z0-9_@.\-]{1,128}:\n")
+
+
+def record_from_message(message_xml: str) -> str:
+    """Binding path: the record document inside a stored chat-history message, as WeChat stored it.
+
+    The stored text (a group message starts with `<sender>:` and a newline) must be one well-formed `<msg>`
+    whose `<appmsg>` has `<type>` 19 and exactly one `<recorditem>` holding only text: a CDATA section or
+    escaped text. That text, as the XML parser hands it over (decoded exactly once), is the record document.
+    Markup inside `<recorditem>`, a missing or repeated element, or anything not well-formed raises RecordError.
+    """
+
+    from .file_text import Refused, parse_xml
+
+    text = str(message_xml or "")
+    if len(text) > RECORD_XML_MAX_CHARS:
+        raise RecordError("The forwarded chat history is too large to read.")
+    text = text.lstrip("﻿")
+    prefix = _SENDER_PREFIX_RE.match(text)
+    if prefix:
+        text = text[prefix.end():]
+    path: list[str] = []
+    record: list[str] = []
+    kind: list[str] = []
+    seen = {"recorditem": 0, "type": 0, "elements": 0}
+
+    def start(name: str, _attrs: dict[str, str]) -> None:
+        seen["elements"] += 1
+        if seen["elements"] > RECORD_MAX_ELEMENTS or len(path) >= RECORD_MAX_DEPTH:
+            raise RecordError("The stored message is too large or too deeply nested to read.")
+        if not path and name != "msg":
+            raise RecordError("The stored message is not a chat-history message.")
+        if path == ["msg", "appmsg", "recorditem"]:
+            raise RecordError("The stored forwarded record mixes text and markup.")
+        path.append(name)
+        if path == ["msg", "appmsg", "recorditem"]:
+            seen["recorditem"] += 1
+        elif path == ["msg", "appmsg", "type"]:
+            seen["type"] += 1
+
+    def end(_name: str) -> None:
+        path.pop()
+
+    def chars(data: str) -> None:
+        if path == ["msg", "appmsg", "recorditem"]:
+            record.append(data)
+        elif path == ["msg", "appmsg", "type"]:
+            kind.append(data)
+
+    try:
+        parse_xml(text.encode("utf-8"), start=start, end=end, chars=chars, encoding="UTF-8")
+    except Refused as exc:
+        raise RecordError("The stored message is not well-formed XML.") from exc
+    if seen["type"] != 1 or "".join(kind).strip() != "19":
+        raise RecordError("The stored message is not a chat-history message.")
+    if seen["recorditem"] != 1:
+        raise RecordError("The stored message does not hold exactly one forwarded record.")
+    document = "".join(record).strip()
+    if not document:
+        raise RecordError("The stored forwarded record is empty.")
+    return document
+
+
+def stored_record_items(message_xml: str, limit: int = 200) -> list[dict[str, str]]:
+    """Binding path: the items of a stored chat-history message (`record_from_message` + `parse_record_document`)."""
+
+    return parse_record_document(record_from_message(message_xml), limit)[1]
 
 
 def _record_item(f: dict[str, str]) -> dict[str, str]:
@@ -260,12 +390,10 @@ def _record_item(f: dict[str, str]) -> dict[str, str]:
 
 
 def record_items_full(record_xml: str, limit: int = 200) -> list[dict[str, str]]:
-    """All items of a forwarded chat-history payload (for the single-message and media tools).
+    """Display path: all items of the payload the app's message parser kept (`parse_record`).
 
-    Items are numbered by their position here (1-based in tool output); the
-    media tools take that number as `item`. Structured parse (`parse_record`);
-    raises RecordError when the payload cannot be read, never falls back to a
-    text search.
+    For showing a forwarded history only. Which file or picture an item is, and which checksum it must
+    match, comes from the stored message (`stored_record_items`), never from this.
     """
 
     if not record_xml:

@@ -8,10 +8,10 @@ import re
 from typing import Any, Optional
 
 from ..registry import ToolContext, ToolError, ToolImage, ToolResult, account_wide_lookups, message_ref, tool
-from ..render import RecordError, record_items_full, render_content
+from ..render import render_content
 from ..resolve import account_arg
 from ._util import ACCOUNT_PROP, bool_arg, int_arg
-from .messages import describe_video, load_ref, video_meta
+from .messages import describe_video, load_ref, stored_forwarded_items, video_meta
 
 DEFAULT_MAX_DIMENSION = 1280
 MAX_DIMENSION = 2048
@@ -152,13 +152,11 @@ def record_picture_request(kind: str, r: dict[str, Any], *, username: str, index
     raise ToolError(f"Item is a {kind} item, not a picture, video or sticker.")
 
 
-def forwarded_items(m: dict[str, Any]) -> list[dict[str, str]]:
-    """The items of a forwarded chat-history message (structured parse); ToolError when it cannot be read."""
+async def forwarded_items(context: ToolContext, username: str, message_id: str, m: dict[str, Any],
+                          account: Optional[str]) -> list[dict[str, str]]:
+    """The items of a forwarded chat history for choosing a file or picture: from the stored row only."""
 
-    try:
-        return record_items_full(str(m.get("recordItem") or ""))
-    except RecordError as exc:
-        raise ToolError(f"{exc} Its items are not read.") from exc
+    return await stored_forwarded_items(context, username, str(m.get("id") or message_id), account)
 
 
 async def read_picture(context: ToolContext, account: Optional[str], request: dict[str, Any]) -> tuple[bytes, str]:
@@ -200,7 +198,7 @@ async def get_image(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
     if item_number:
         if render_type != "chatHistory":
             raise ToolError("`item` is only for forwarded chat-history messages.")
-        records = forwarded_items(m)
+        records = await forwarded_items(context, username, message_id, m, account)
         if item_number > len(records):
             raise ToolError(f"That forwarded chat history has {len(records)} items.")
         r = records[item_number - 1]
@@ -214,7 +212,10 @@ async def get_image(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
             video = {"seconds": _int(r.get("duration"))}
         label = {"image": "Picture", "video": "Video cover", "sticker": "Sticker"}[kind] + f" of item #{item_number} in"
     else:
-        data, mime = await read_picture(context, account, picture_request(render_type, m, username=username))
+        request = picture_request(render_type, m, username=username)
+        if not account_wide_lookups(context):  # the identifiers are the sender's: scoped questions need this chat's folder
+            request["in_chat_only"] = True
+        data, mime = await read_picture(context, account, request)
         if render_type == "video":
             video = await video_meta(context, username, str(m.get("id") or message_id), account)
         label = {"image": "Image", "video": "Video cover", "emoji": "Sticker"}[render_type] + " from"

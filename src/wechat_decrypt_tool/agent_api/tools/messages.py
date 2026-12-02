@@ -20,6 +20,7 @@ from ..render import (
     one_line,
     RecordError,
     record_items_full,
+    stored_record_items,
     render_content,
     render_messages,
 )
@@ -537,18 +538,29 @@ async def get_message(context: ToolContext, arguments: dict[str, Any]) -> ToolRe
         lines.append(f"Video: {described or 'length unknown'}. wechat_get_image shows its cover.")
     elif render_type == "file":
         lines.append("Read the file's text with wechat_read_file (text, PDF, Word, Excel and PowerPoint files).")
-    try:
-        records = record_items_full(str(m.get("recordItem") or "")) if render_type == "chatHistory" else []
-    except RecordError as exc:
-        records = []
-        lines.append(f"Forwarded messages: not shown ({exc}).")
+    records: list[dict[str, str]] = []
+    confirmed = False
+    if render_type == "chatHistory":
+        # Numbers come from the stored record (the binding path) whenever it can be read; the app's parsed
+        # text is only a fallback for showing the items, and then none of them can be opened.
+        try:
+            records = await stored_forwarded_items(context, username, str(m.get("id") or message_id), account)
+            confirmed = True
+        except ToolError as stored_error:
+            try:
+                records = record_items_full(str(m.get("recordItem") or ""))
+            except RecordError as exc:
+                lines.append(f"Forwarded messages: not shown ({exc}).")
+            if records:
+                lines.append(f"{stored_error} items are shown from the app's text only and cannot be opened.")
     if records:
         lines.append(f"Forwarded messages ({len(records)}):")
         media = False
         for number, r in enumerate(records, start=1):
-            lines.append(f"  #{number} {r['time']} {r['sender']}: {_record_item_text(r)}")
+            mark = "" if confirmed or r["kind"] not in {"image", "video", "sticker", "file"} else " (cannot be confirmed)"
+            lines.append(f"  #{number} {r['time']} {r['sender']}: {_record_item_text(r)}{mark}")
             media = media or r["kind"] in {"image", "video", "sticker", "file"}
-        if media:
+        if media and confirmed:
             lines.append(
                 "Pictures, video covers and stickers of these items: wechat_get_image with this ref and item=<#>; "
                 "files: wechat_read_file with this ref and item=<#>."
@@ -638,6 +650,36 @@ def _bounded_zstd(data: bytes) -> bytes:
         return b"".join(chunks)
     except Exception:
         return b""
+
+
+RECORD_UNCONFIRMED = "The forwarded items' pictures and files cannot be confirmed:"
+
+
+async def stored_forwarded_items(context: ToolContext, username: str, message_id: str,
+                                 account: Optional[str]) -> list[dict[str, str]]:
+    """Items of a forwarded chat history read from the stored message row itself (binding path).
+
+    Which file or picture an item is, and the checksum it must match, come only from here: the row's own
+    column (`_raw_xml`: text as stored, or a zstd frame decompressed with a bound), parsed strictly by
+    `render.stored_record_items`. Never the app's parsed `recordItem`, which has been through its message
+    decoder. ToolError when the row cannot be read that way.
+    """
+
+    if not _RAW_MESSAGE_ID_RE.match(str(message_id or "")):
+        raise ToolError(f"{RECORD_UNCONFIRMED} the stored message cannot be located.")
+    check_message_in_chat(username, message_id)
+    try:
+        data = await context.api.get("/api/chat/messages/raw", {"account": account, "username": username, "message_id": message_id})
+    except InternalApiError as exc:
+        raise ToolError(f"{RECORD_UNCONFIRMED} the stored message cannot be read.") from exc
+    row = dict(data.get("row") or {})
+    xml = _raw_xml(row.get("message_content")) or _raw_xml(row.get("compress_content"))
+    if not xml:
+        raise ToolError(f"{RECORD_UNCONFIRMED} the stored message cannot be read.")
+    try:
+        return stored_record_items(xml)
+    except RecordError as exc:
+        raise ToolError(f"{RECORD_UNCONFIRMED} {exc}") from exc
 
 
 async def video_meta(context: ToolContext, username: str, message_id: str, account: Optional[str]) -> dict[str, int]:

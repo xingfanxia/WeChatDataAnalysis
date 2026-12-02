@@ -150,7 +150,7 @@ async def read_file(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
     if item_number:
         if render_type != "chatHistory":
             raise ToolError("`item` is only for forwarded chat-history messages.")
-        records = forwarded_items(m)
+        records = await forwarded_items(context, username, message_id, m, account)
         if item_number > len(records):
             raise ToolError(f"That forwarded chat history has {len(records)} items.")
         r = records[item_number - 1]
@@ -181,8 +181,10 @@ async def read_file(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
     if render_type != "file":
         raise ToolError(f"That message is a {render_type} message, not a file.")
     md5, name = str(m.get("fileMd5") or "").lower(), str(m.get("title") or "")
+    in_chat_only = not account_wide_lookups(context)  # the md5 is the sender's: scoped questions need WeChat's own link
     local, result = await extract_attachment(
-        lambda deadline: local_files.read_attachment_file(account, md5=md5, username=username, deadline=deadline))
+        lambda deadline: local_files.read_attachment_file(account, md5=md5, username=username, deadline=deadline,
+                                                          in_chat_only=in_chat_only))
     return file_text_result(f"File {ref}", name, local, result, arguments, {"ref": ref, "name": name or local.name})
 
 
@@ -249,8 +251,10 @@ async def get_favorite_attachment(context: ToolContext, arguments: dict[str, Any
     structured = {"favorite_id": favorite_id, "attachment": number, "type": kind}
     if kind == "file":
         full = str(a.get("fullMd5") or "").lower()
+        in_chat_only = not account_wide_lookups(context)
         local, result = await extract_attachment(
-            lambda deadline: local_files.read_attachment_file(account, md5=full, username=chat, deadline=deadline))
+            lambda deadline: local_files.read_attachment_file(account, md5=full, username=chat, deadline=deadline,
+                                                              in_chat_only=in_chat_only))
         return file_text_result(label, str(a.get("title") or ""), local, result, arguments, {**structured, "name": a.get("title") or local.name})
     if kind == "image":
         request = {"kind": "image", "md5s": md5s}
@@ -266,7 +270,10 @@ async def get_favorite_attachment(context: ToolContext, arguments: dict[str, Any
         )
     if not request["md5s"]:
         raise ToolError("WeChat stored no identifier for this attachment's picture.")
-    data, mime = await read_picture(context, account, {**request, "username": chat})
+    request = {**request, "username": chat}
+    if not account_wide_lookups(context):
+        request["in_chat_only"] = True
+    data, mime = await read_picture(context, account, request)
     if not str(mime or "").startswith("image/"):
         raise ToolError("The picture is not available on this computer (never downloaded or cleaned up).")
     max_dimension = int_arg(arguments, "max_dimension", DEFAULT_MAX_DIMENSION, 128, MAX_DIMENSION)

@@ -59,6 +59,11 @@ UNCONFIRMED = (
     "Cannot confirm this file belongs to this forwarded message: WeChat stored no checksum for it, so it is not read."
 )
 OUTSIDE = "Refusing a file outside WeChat's folder for this account (or reached through a symbolic link)."
+FILE_NOT_LINKED_TO_CHAT = (
+    "A question limited to some chats only reads a file that WeChat's own file index (hardlink.db) lists for this "
+    "chat. This file has no such entry, so it cannot be confirmed as this chat's within the question's scope and "
+    "is not available."
+)
 IN_CHAT_ONLY = (
     "This forwarded file was not found in this chat's own forwarded-history folder. A question limited to some "
     "chats does not look for it elsewhere in the account (a matching checksum there does not show this chat "
@@ -180,8 +185,14 @@ def _check_deadline(deadline: Optional[float]) -> None:
         raise ToolError("Looking for the file took too long; stopped.")
 
 
-def read_attachment_file(account: Optional[str], *, md5: str, username: str, deadline: Optional[float] = None) -> LocalFile:
-    """The file a message (or Favorite) recorded by md5, verified against that md5. Blocking; raises ToolError."""
+def read_attachment_file(account: Optional[str], *, md5: str, username: str, deadline: Optional[float] = None,
+                         in_chat_only: bool = False) -> LocalFile:
+    """The file a message (or Favorite) recorded by md5, verified against that md5. Blocking; raises ToolError.
+
+    `in_chat_only` (a question limited to some chats): the md5 comes from the sender, so a file found by it
+    anywhere in the account is not enough; only a file WeChat's hardlink index lists for this chat is read
+    (`_chat_linked_file`), else FILE_NOT_LINKED_TO_CHAT.
+    """
 
     from .. import media_helpers
 
@@ -192,6 +203,11 @@ def read_attachment_file(account: Optional[str], *, md5: str, username: str, dea
     if username and not _USERNAME_RE.match(username):
         raise ToolError("Invalid chat for this attachment.")
     account_dir, wxid_dir = _account_dirs(account)
+    if in_chat_only:
+        linked = _chat_linked_file(account_dir, wxid_dir, md5=md5, username=username, deadline=deadline)
+        if linked is None:
+            raise ToolError(FILE_NOT_LINKED_TO_CHAT)
+        return linked
     # The resolver's own fallback is a recursive glob that cannot be stopped at the deadline: off, and the
     # same search (`*<md5>*` under msg/file) is done by `find_by_name` instead.
     found = media_helpers._resolve_media_path_for_kind(account_dir, kind="file", md5=md5, username=username or None,
@@ -208,6 +224,55 @@ def read_attachment_file(account: Optional[str], *, md5: str, username: str, dea
     if hashlib.md5(data).hexdigest() != md5:
         raise ToolError(MISMATCH)
     return _local_file(parts[-1], data, st)
+
+
+MAX_LINKED_ROWS = 32
+
+
+def _chat_linked_file(account_dir: Path, wxid_dir: Path, *, md5: str, username: str,
+                      deadline: Optional[float]) -> Optional[LocalFile]:
+    """A file of this md5 that WeChat's hardlink index files under this chat, read and verified; else None.
+
+    The index row's first directory id must name md5(chat) and its second a month; the file is then
+    `msg/file/<month>/<file name>` (read through `read_in_tree`) and its bytes must hash to `md5`.
+    """
+
+    import sqlite3
+
+    from .. import media_helpers
+
+    if not username:
+        return None
+    chat = hashlib.md5(username.encode("utf-8")).hexdigest()
+    path = account_dir / "hardlink.db"
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return None
+    try:
+        table = media_helpers._resolve_hardlink_table_name(conn, "file_hardlink_info")
+        if not table:
+            return None
+        dirs = media_helpers._build_hardlink_dir2id_map(conn)
+        rows = conn.execute(
+            f"SELECT dir1, dir2, file_name FROM {media_helpers._quote_ident(table)} WHERE md5 = ? LIMIT ?", (md5, MAX_LINKED_ROWS)
+        ).fetchall()
+    except sqlite3.Error:
+        return None
+    finally:
+        conn.close()
+    for dir1, dir2, file_name in rows:
+        _check_deadline(deadline)
+        month, name = str(dirs.get(int(dir2 or 0)) or ""), str(file_name or "")
+        if str(dirs.get(int(dir1 or 0)) or "") != chat or not _MONTH_RE.match(month) or not plain_file_name(name):
+            continue
+        try:
+            data, st = read_in_tree(wxid_dir, ["msg", "file", month, name])
+        except ToolError:
+            continue
+        if hashlib.md5(data).hexdigest() == md5:
+            return _local_file(name, data, st)
+    return None
 
 
 def plain_file_name(name: str) -> bool:

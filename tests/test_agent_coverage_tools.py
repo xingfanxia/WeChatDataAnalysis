@@ -101,6 +101,17 @@ class _Response:
         self.headers = headers
 
 
+def stored_history_row(record: str) -> str:
+    """The stored column of a chat-history message holding `record`, as WeChat writes it: the record in a
+    CDATA section, or escaped once as text when it contains `]]>` (a CDATA section cannot hold that)."""
+
+    import html as _html
+
+    body = f"<![CDATA[{record}]]>" if "]]>" not in record else _html.escape(record, quote=False)
+    return (f"{ALICE}:\n<msg><appmsg appid=\"\" sdkver=\"0\"><title>Group chat</title><type>19</type>"
+            f"<recorditem>{body}</recorditem></appmsg></msg>")
+
+
 class CoverageApi(FakeApi):
     def __init__(self) -> None:
         super().__init__()
@@ -145,6 +156,8 @@ class CoverageApi(FakeApi):
 
                 xml = f'{BOB}:\n<msg><videomsg length="3145728" playlength="75" md5="x" /></msg>'.encode()
                 return {"row": {"message_content": "0x" + zstandard.ZstdCompressor().compress(xml).hex()}}
+            if p["message_id"] == self.history["id"]:
+                return {"row": {"message_content": stored_history_row(self.history.get("recordItem") or "")}}
             raise InternalApiError(404, "not found")
         if path == "/api/favorites":
             self.calls.append((path, p))

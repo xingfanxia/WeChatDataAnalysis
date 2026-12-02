@@ -203,7 +203,7 @@ def test_cancelled_call_keeps_its_slot_until_its_thread_ends(wechat, monkeypatch
     async def scenario():
         api = CoverageApi()
         api.file["fileMd5"] = hashlib.md5(data).hexdigest()
-        ctx = ToolContext(api=api, caller="assistant")
+        ctx = ToolContext(api=api, caller="mcp")  # account-wide, so the md5 lookup is allowed
         ref = message_ref(GROUP, api.file["id"])
         first = asyncio.create_task(call_tool("wechat_read_file", {"ref": ref}, ctx))
         await asyncio.sleep(0.4)

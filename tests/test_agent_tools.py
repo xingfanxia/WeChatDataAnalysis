@@ -466,7 +466,9 @@ def test_picture_is_looked_up_by_identifiers_not_message_urls():
     assert not result.is_error, result.text
     kind, request = api.calls[-1]
     assert kind == "picture"  # read from files on this computer, not through a media route
-    assert request == {"kind": "image", "md5s": ["0123456789abcdef0123456789abcdef"], "file_id": "", "username": GROUP}
+    # A task call that did not state an unrestricted scope gets this chat's folders only.
+    assert request == {"kind": "image", "md5s": ["0123456789abcdef0123456789abcdef"], "file_id": "", "username": GROUP,
+                       "in_chat_only": True}
     assert not any(path.startswith("/api/chat/media") for path, _ in api.calls)
 
     # A crafted message with no valid identifier and an internal URL is refused without any lookup.

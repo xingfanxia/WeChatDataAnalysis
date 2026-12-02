@@ -197,10 +197,14 @@ def _qualified(name: str) -> str:
 
 
 def parse_xml(data: bytes, *, start: Optional[Callable[[str, dict[str, str]], None]] = None,
-              end: Optional[Callable[[str], None]] = None, chars: Optional[Callable[[str], None]] = None) -> None:
-    """Stream XML events through expat. Any DOCTYPE or entity declaration (in any encoding) raises Refused."""
+              end: Optional[Callable[[str], None]] = None, chars: Optional[Callable[[str], None]] = None,
+              encoding: Optional[str] = None) -> None:
+    """Stream XML events through expat. Any DOCTYPE or entity declaration (in any encoding) raises Refused.
 
-    parser = expat.ParserCreate(namespace_separator="\x01")
+    `encoding` overrides what the document declares (for text the caller already decoded, e.g. "UTF-8").
+    """
+
+    parser = expat.ParserCreate(encoding=encoding, namespace_separator="\x01")
     parser.StartDoctypeDeclHandler = _refuse_dtd
     parser.EntityDeclHandler = _refuse_dtd
     parser.UnparsedEntityDeclHandler = _refuse_dtd

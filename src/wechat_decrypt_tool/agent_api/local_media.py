@@ -8,7 +8,7 @@ download), so tools read files here instead.
 `Rec/<record folder>` name cannot be derived from the message or the record
 XML (checked on real data: no field, hash or number matches), so a picture is
 returned only when the md5 of its decoded bytes equals the digest WeChat stored
-for that item (read from the item's own elements, `render.record_items_full`)
+for that item (the item's own elements in the stored message, `render.stored_record_items`)
 and that kind of file: `fullmd5` for an original picture, `thumbfullmd5` for a
 picture's thumbnail or a video's cover, the sticker's `md5` (else `fullmd5`).
 Each file is checked against one digest, never "either" (`_digest_for`).
@@ -30,6 +30,8 @@ folders, so a decode already running finishes first.
 **Ordinary messages** (image, video cover, sticker) use the message's own
 identifiers with the UI's local lookups. Their stored md5 names the file but is
 not the md5 of the local (re-encoded) copy, so no content check is possible.
+Those identifiers come from the sender, so a question limited to some chats
+(`in_chat_only`) only uses a file in this chat's own folders (`_in_chat_folder`).
 
 Every content read (probing included) goes through `local_files.read_in_tree`:
 descriptor-anchored, `O_NOFOLLOW` at every level, `fstat` before reading,
@@ -68,6 +70,11 @@ NOT_HERE = "The picture is not on this computer (never downloaded or cleaned up)
 UNCONFIRMED = (
     "Cannot confirm which picture belongs to this forwarded item: WeChat stored no checksum for it, so none is "
     "returned."
+)
+NOT_IN_CHAT_FOLDER = (
+    "A question limited to some chats only shows a picture stored in this chat's own folder in WeChat's data. "
+    "This chat's folder has no copy of it; copies elsewhere in the account, found by the identifier the message "
+    "carries, are not used, so it is not shown."
 )
 IN_CHAT_ONLY = (
     "No picture in this chat's own forwarded-history folder matches the checksum WeChat stored for this item. "
@@ -372,10 +379,26 @@ def _read_record_picture(kind: str, *, account_dir: Path, wxid: Optional[Path], 
 # --------------------------------------------------------------------------- entry point
 
 
+def _in_chat_folder(root: Path, parts: list[str], *, wxid: Optional[Path], username: str) -> bool:
+    """Whether a found file lies in this chat's own folders in WeChat's data (independent of the message):
+    `msg/attach/<md5(chat)>/...` or `cache/<month>/Message/<md5(chat)>/...`."""
+
+    if wxid is None or root != wxid or not username:
+        return False
+    chat = hashlib.md5(username.encode("utf-8")).hexdigest()
+    return parts[:3] == ["msg", "attach", chat] or (
+        len(parts) > 4 and parts[0] == "cache" and bool(_MONTH_RE.match(parts[1])) and parts[2] == "Message" and parts[3] == chat)
+
+
 def read_local_picture(account: Optional[str], *, kind: str, username: str, md5s: list[str],
                        file_id: str = "", record: Optional[RecordHint] = None,
-                       deadline: Optional[float] = None) -> tuple[bytes, str]:
-    """(bytes, mime) of a picture found on this computer; ToolError when none is. Blocking; never uses the network."""
+                       deadline: Optional[float] = None, in_chat_only: bool = False) -> tuple[bytes, str]:
+    """(bytes, mime) of a picture found on this computer; ToolError when none is. Blocking; never uses the network.
+
+    `in_chat_only` (a question limited to some chats), ordinary messages: only a file in this chat's own
+    folders (`_in_chat_folder`) is used; a hit found only elsewhere (the app's cache, `msg/video`, the sticker
+    cache) gives NOT_IN_CHAT_FOLDER. Forwarded items carry the same choice in `RecordHint.in_chat_only`.
+    """
 
     if kind not in {"image", "video_thumb", "emoji"}:
         raise ToolError("Not a picture.")
@@ -395,6 +418,7 @@ def read_local_picture(account: Optional[str], *, kind: str, username: str, md5s
     if not md5s and not file_id:
         raise ToolError("No stored media identifier for this picture.")
     seen: set[str] = set()
+    elsewhere = False
     for lookup in _ordinary_candidates(kind, account_dir=account_dir, wxid=wxid, username=username, md5s=md5s, file_id=file_id,
                                        deadline=deadline):
         _check_deadline(deadline)
@@ -410,7 +434,10 @@ def read_local_picture(account: Optional[str], *, kind: str, username: str, md5s
         located = _located(Path(candidate), account_dir=account_dir, wxid=wxid)
         if located is None:
             continue  # a lookup pointed outside the account's folders: never read it
+        if in_chat_only and not _in_chat_folder(located[0], located[1], wxid=wxid, username=username):
+            elsewhere = True
+            continue
         loaded = _load(located[0], located[1], account_dir=account_dir, wxid=wxid)
         if loaded:
             return loaded
-    raise ToolError(NOT_HERE)
+    raise ToolError(NOT_IN_CHAT_FOLDER if elsewhere else NOT_HERE)
