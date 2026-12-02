@@ -16,12 +16,13 @@ from wechat_decrypt_tool.asr_worker import AsrCancelled, AsrError, ProcessBacken
 CTC = "zipformer-small-ctc-int8"
 CPU = "qwen3-asr-06b-onnx-int4"
 GPU = "qwen3-asr-06b-hf"
+APPLE = "qwen3-asr-17b-mlx-int8"  # fork: Apple GPU (tests/test_voice_apple_gpu.py)
 
 
-def test_only_four_supported_profiles_are_published():
-    assert [item['id'] for item in voice.VOICE_MODEL_CATALOG] == [CTC, CPU, 'turbo', GPU]
-    assert set(voice.VOICE_MODEL_REPOSITORIES) == {CTC, CPU, 'turbo', GPU}
-    assert set(assets.SPECS) == {CTC, CPU, GPU}
+def test_only_supported_profiles_are_published():
+    assert [item['id'] for item in voice.VOICE_MODEL_CATALOG] == [CTC, CPU, 'turbo', GPU, APPLE]
+    assert set(voice.VOICE_MODEL_REPOSITORIES) == {CTC, CPU, 'turbo', GPU, APPLE}
+    assert set(assets.SPECS) == {CTC, CPU, GPU, APPLE}
 
 
 @pytest.mark.parametrize('retired', sorted(assets.RETIRED_VOICE_MODELS))
@@ -142,7 +143,9 @@ def test_cache_isolated_by_model_and_revision(tmp_path, monkeypatch):
     monkeypatch.setitem(assets.SPECS, CTC, {**assets.SPECS[CTC], "revision": "updated"})
     updated = voice.VoiceTranscriptionService(voice.VoiceTranscriptionConfig(model=CTC))
     assert updated._read_cache(tmp_path, 1, "hash") is None
-    assert updated.lookup_cached_transcripts(tmp_path, [1]) == {}
+    # fork: read-only lookups fall back to another model's transcript and name the model that made it.
+    fallback = updated.lookup_cached_transcripts(tmp_path, [1])[1]
+    assert fallback["text"] == "测试文本" and fallback["model"] == CTC
 
 
 def test_select_new_model_matches_device_and_turbo_preserves_device(monkeypatch):
@@ -200,7 +203,7 @@ def test_gpu_status_uses_torch_probe_not_ctranslate(monkeypatch):
     assert "PyTorch" in status["reason"]
 
 
-@pytest.mark.parametrize("model", [CTC, CPU, GPU])
+@pytest.mark.parametrize("model", [CTC, CPU, GPU, APPLE])
 def test_new_backends_bound_concurrency(model):
     config = voice.VoiceTranscriptionConfig(model=model, num_workers=99)
     assert voice.resolve_voice_transcription_batch_concurrency(99, config) == (99, 1)

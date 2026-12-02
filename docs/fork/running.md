@@ -21,11 +21,16 @@
 
 ```bash
 cd ~/projects/_forks/WeChatDataAnalysis
-uv sync --no-editable --extra semantic-search-gpu   # 后端依赖装进 .venv，含语义搜索的 GPU 组件
-(cd frontend && npm ci)                             # 前端依赖
+uv sync --no-editable --extra voice-transcription --extra voice-transcription-apple --extra semantic-search-gpu   # 后端依赖装进 .venv
+(cd frontend && npm ci)                # 前端依赖
 ```
 
-`semantic-search-gpu` 只在 Apple 芯片的 Mac 上安装 PyTorch（约 700 MB），语义搜索用它在 GPU 上跑更准的嵌入模型（[semantic-search.md](semantic-search.md)）；它和 Windows 用的 `voice-transcription-gpu` 互斥。不带这个 extra 也能运行，语义搜索退回 CPU 模型；之前用 GPU 模型建的索引这时不能查，要重建。所以以后重新 `uv sync` 时也要带上它。`tools/fork/service.sh status` 会显示当前是哪种。
+三个 extra 都可以不加，不加时服务照常运行：
+
+- `voice-transcription`、`voice-transcription-apple` 是语音转文字用的：不加时语音转文字不可用（状态接口报 `dependencyAvailable: false`）。`voice-transcription-apple` 只在 Apple 芯片的 Mac 上装东西，让语音在 GPU 上识别，见 [voice-transcription.md](voice-transcription.md)。
+- `semantic-search-gpu` 只在 Apple 芯片的 Mac 上安装 PyTorch（约 700 MB），语义搜索用它在 GPU 上跑更准的嵌入模型，见 [semantic-search.md](semantic-search.md)；它和 Windows 用的 `voice-transcription-gpu` 互斥。不加时语义搜索退回 CPU 模型，之前用 GPU 模型建的索引这时不能查，要重建。`tools/fork/service.sh status` 会显示当前是哪种。
+
+以后再跑 `uv sync` 时带上同样的 `--extra`，否则 uv 会把它们卸掉。
 
 ## 方式一：后台服务
 
@@ -62,7 +67,8 @@ tools/fork/launchagent.sh uninstall   # 卸载并删除 plist
 - 模板是 `tools/fork/ai.ax.wechatdataanalysis.fork.plist.template`；`install` 时填入仓库路径、数据目录、端口、日志路径，以及当前 shell 里 `node`、`ffmpeg` 所在的目录（launchd 的 PATH 很短，后端解朋友圈媒体要用 node，转码要用 ffmpeg）。
 - 登录时启动；崩溃后由 launchd 重新拉起（两次启动至少间隔 30 秒）；`service.sh stop` 是正常退出，不会被拉起，下次登录才会再启动。加载着 LaunchAgent 时，`service.sh start` 会改用 `launchctl kickstart`。
 - `install --no-load` 只写 plist 不加载；`render <路径>` 只生成填好的 plist，方便先看一眼。
-- **未验证**：LaunchAgent 启动的 Python 去读微信容器（`~/Library/Containers/com.tencent.xinWeChat/...`）时，macOS 可能弹「访问其他 App 的数据」授权，也可能静默拒绝（从终端启动时用的是终端的授权）。如果服务健康但同步一直报错，到「系统设置 → 隐私与安全性 → 完全磁盘访问权限」里加入 `realpath .venv/bin/python` 输出的那个文件。
+- 读微信容器的权限：2026-12-02 在本机装上后，LaunchAgent 启动的后端能正常同步（31 个库全部跟上，无报错），没有弹授权。换一台机器时，如果服务健康但同步一直报错，多半是 macOS 拒绝了「访问其他 App 的数据」（从终端启动时用的是终端的授权）：到「系统设置 → 隐私与安全性 → 完全磁盘访问权限」里加入 `realpath .venv/bin/python` 输出的那个文件。
+- 装好服务后，用 `tools/fork/mcp-clients.sh install` 把 MCP 接到本机的 Claude Code、Codex、agy（见 [agent-access.md](agent-access.md)）。
 
 ## 方式二：桌面应用
 
@@ -95,7 +101,7 @@ tools/fork/build-desktop.sh --app-only    # 只重打应用，复用 desktop/res
 - 10400 已被占用时（通常是后台服务开着），应用不会换端口，而是报错退出并提示：要么直接用浏览器打开服务，要么先 `tools/fork/service.sh stop`。这样不会有两个后端同时写同一个数据目录。
 - 想换端口：从终端启动时设 `WECHAT_TOOL_PORT`，或在设置里改端口（存进数据目录的 `desktop-settings.json`）。
 - 想用别的数据目录：从终端启动 `WDA_FORK_DATA_DIR=<目录> "/Applications/WeChatDataAnalysis Fork.app/Contents/MacOS/WeChatDataAnalysis Fork"`。
-- 打包版只验证了启动、后端就绪和界面加载。语音转写（打包时 sherpa-onnx 有子模块收集警告）、AI 助手、MCP 在打包版里还没有实测。
+- 打包版只验证了启动、后端就绪和界面加载。语音转写（打包时 sherpa-onnx 有子模块收集警告）、AI 助手、MCP 在打包版里还没有实测。打包版不含 `voice-transcription-apple`，Apple GPU 语音模型只在后台服务（源码运行）里可用。
 
 ### 开发模式
 
@@ -155,7 +161,7 @@ fork 改过的上游文件，合并时最容易冲突（都是小范围的闸门
 合并后：
 
 ```bash
-uv sync --no-editable --extra semantic-search-gpu
+uv sync --no-editable --extra voice-transcription --extra voice-transcription-apple --extra semantic-search-gpu
 uv run --no-sync pytest tests/test_fork_*.py
 node --test desktop/tests/fork-standalone.test.cjs
 ```

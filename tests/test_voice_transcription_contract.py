@@ -19,8 +19,12 @@ class TestVoiceTranscriptionContract(unittest.TestCase):
     def test_settings_ui_exposes_cpu_and_nvidia_gpu_selection(self):
         settings = (ROOT / "frontend" / "components" / "SettingsDialog.vue").read_text(encoding="utf-8")
         api = (ROOT / "frontend" / "composables" / "useApi.js").read_text(encoding="utf-8")
+        # fork: device labels (NVIDIA GPU / Apple GPU) live in frontend/lib/voice-devices.js.
+        devices = (ROOT / "frontend" / "lib" / "voice-devices.js").read_text(encoding="utf-8")
         self.assertIn("语音转文字", settings)
-        self.assertIn("NVIDIA GPU", settings)
+        self.assertIn("~/lib/voice-devices", settings)
+        self.assertIn("NVIDIA GPU", devices)
+        self.assertIn("Apple GPU", devices)
         self.assertIn("setVoiceTranscriptionDevice", settings)
         self.assertIn("voiceFallbackReason", settings)
         self.assertIn("/chat/media/voice/transcription/settings", api)

@@ -272,7 +272,7 @@
                 <div class="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
                   <div class="min-w-0 flex-1">
                     <div class="text-[13px] font-medium text-[var(--app-text-primary)]">推理设备</div>
-                    <div class="mt-0.5 text-[11px] leading-relaxed text-[var(--app-text-muted)]">选择新模型时会匹配所需设备。Whisper 支持 GPU 失败后回退 CPU；Qwen GPU 不会自动切换模型。</div>
+                    <div class="mt-0.5 text-[11px] leading-relaxed text-[var(--app-text-muted)]">选择新模型时会匹配所需设备。Whisper 支持 GPU 失败后回退 CPU；Qwen GPU 和 Apple GPU 模型不会自动切换模型。</div>
                   </div>
                   <div class="flex w-full shrink-0 overflow-hidden rounded-[6px] border border-[var(--app-border)] bg-[var(--app-surface-bg)] sm:w-auto" role="radiogroup" aria-label="语音转文字推理设备">
                     <button
@@ -290,14 +290,14 @@
                     <button
                       type="button"
                       role="radio"
-                      :aria-checked="voiceDevicePreference === 'cuda'"
+                      :aria-checked="voiceDevicePreference === voiceGpuDeviceId"
                       class="voice-setting-focus flex-1 border-l border-[var(--app-border)] px-2.5 py-1.5 text-[12px] transition disabled:cursor-not-allowed disabled:opacity-50 sm:flex-none"
-                      :class="voiceDevicePreference === 'cuda' ? 'bg-[var(--app-surface-muted)] text-[var(--app-accent)]' : 'text-[var(--app-text-secondary)] hover:bg-[var(--app-neutral-btn-hover)]'"
-                      :disabled="voiceDeviceBusy || voiceDeviceLocked || !voiceCudaAvailable || !voiceSupportedDevices.includes('cuda')"
-                      :title="!voiceSupportedDevices.includes('cuda') ? '当前模型仅使用 CPU，请先选择 GPU 模型' : voiceCudaAvailable ? '使用 NVIDIA CUDA 加速' : (voiceCudaReason || '未检测到可用的 NVIDIA CUDA 设备')"
-                      @click="setVoiceDevice('cuda')"
+                      :class="voiceDevicePreference === voiceGpuDeviceId ? 'bg-[var(--app-surface-muted)] text-[var(--app-accent)]' : 'text-[var(--app-text-secondary)] hover:bg-[var(--app-neutral-btn-hover)]'"
+                      :disabled="voiceDeviceBusy || voiceDeviceLocked || !voiceCudaAvailable || !voiceSupportedDevices.includes(voiceGpuDeviceId)"
+                      :title="!voiceSupportedDevices.includes(voiceGpuDeviceId) ? '当前模型不使用这块 GPU，请先选择对应的 GPU 模型' : voiceCudaAvailable ? `使用 ${labelForVoiceDevice(voiceGpuDeviceId)} 加速` : (voiceCudaReason || '未检测到可用的 GPU')"
+                      @click="setVoiceDevice(voiceGpuDeviceId)"
                     >
-                      NVIDIA GPU
+                      {{ labelForVoiceDevice(voiceGpuDeviceId) }}
                     </button>
                   </div>
                 </div>
@@ -322,7 +322,7 @@
                 <div class="flex flex-wrap items-start justify-between gap-2">
                   <div class="min-w-0 flex-1">
                     <div class="text-[13px] font-medium text-[var(--app-text-primary)]">语音识别模型</div>
-                    <div class="mt-0.5 text-[11px] leading-relaxed text-[var(--app-text-muted)]">低配电脑选 CTC；无独显选 Qwen CPU；有 NVIDIA 显卡可选 Turbo 或 Qwen GPU。下载并选择模型后，语音在本机处理。</div>
+                    <div class="mt-0.5 text-[11px] leading-relaxed text-[var(--app-text-muted)]">低配电脑选 CTC；无独显选 Qwen CPU；有 NVIDIA 显卡可选 Turbo 或 Qwen GPU；Apple 芯片的 Mac 选 Apple GPU 模型。下载并选择模型后，语音在本机处理。</div>
                   </div>
                   <span class="shrink-0 rounded-full bg-[var(--app-surface-muted)] px-2 py-1 text-[10px] text-[var(--app-text-secondary)]">当前：{{ voiceModelText }}</span>
                 </div>
@@ -648,6 +648,7 @@ import { invalidateApiBaseCache } from '~/composables/useApiBase'
 import { reportServerErrorFromError } from '~/lib/server-error-logging'
 import { useChatAccountsStore } from '~/stores/chatAccounts'
 import { notifyProjectVoiceTranscriptsInvalidated } from '~/lib/voice-transcript-invalidation'
+import { normalizeVoiceDevice, voiceDeviceLabel as labelForVoiceDevice, voiceGpuAvailable, voiceGpuDevice, voiceGpuDeviceNames, voiceGpuReason } from '~/lib/voice-devices'
 
 const props = defineProps({
   open: {
@@ -667,7 +668,7 @@ const settingNavItems = [
   { key: 'desktop', label: '桌面行为', hint: '启动 / 关闭 / 端口' },
   { key: 'ai', label: 'AI 助手', hint: '打开助手页' },
   { key: 'agent', label: '接口与 MCP', hint: 'MCP 地址 / 访问令牌' },
-  { key: 'voice', label: '语音转文字', hint: 'CPU / NVIDIA GPU' },
+  { key: 'voice', label: '语音转文字', hint: 'CPU / GPU' },
   { key: 'semantic', label: '语义搜索', hint: '本地模型 / 索引' },
   { key: 'keys', label: '数据库与密钥', hint: '密钥查看 / 复制' },
   { key: 'startup', label: '启动偏好', hint: '默认页面' },
@@ -865,25 +866,25 @@ const voiceTranscriptDeleteMessage = ref('')
 const voiceTranscriptDeleteWarning = ref('')
 const voiceStatusReason = ref('')
 const voiceCuda = ref(null)
+const voiceAppleGpu = ref(null)
 const voiceFallbackReason = ref('')
 let voiceModelDownloadTimer = null
 const voiceModelDownloadGenerations = new Map()
 const voiceModelDownloadStartPromises = new Map()
 const voiceDeviceLocked = computed(() => voiceDeviceSource.value === 'env')
 const voiceModelLocked = computed(() => voiceModelSource.value === 'env')
-const voiceCudaAvailable = computed(() => !!voiceCuda.value?.available)
-const voiceCudaReason = computed(() => String(voiceCuda.value?.reason || '').trim())
+// fork: the GPU option is the Apple GPU on Apple silicon, NVIDIA CUDA elsewhere (lib/voice-devices.js).
+const voiceGpuStatus = computed(() => ({ cuda: voiceCuda.value, appleGpu: voiceAppleGpu.value }))
+const voiceGpuDeviceId = computed(() => voiceGpuDevice(voiceGpuStatus.value))
+const voiceCudaAvailable = computed(() => voiceGpuAvailable(voiceGpuStatus.value, voiceGpuDeviceId.value))
+const voiceCudaReason = computed(() => voiceGpuReason(voiceGpuStatus.value, voiceGpuDeviceId.value))
 const voiceModelText = computed(() => voiceModels.value.find(model => model.id === voiceModel.value)?.name || voiceModel.value || 'zipformer-small-ctc-int8')
-const voiceDeviceLabel = computed(() => voiceDevicePreference.value === 'cuda' ? 'NVIDIA GPU' : 'CPU')
-const voiceCudaDeviceLabels = computed(() => {
-  const devices = Array.isArray(voiceCuda.value?.devices) ? voiceCuda.value.devices : []
-  return devices.map((item) => String(item?.name || '').trim()).filter(Boolean)
-})
+const voiceDeviceLabel = computed(() => labelForVoiceDevice(voiceDevicePreference.value))
+const voiceCudaDeviceLabels = computed(() => voiceGpuDeviceNames(voiceGpuStatus.value, voiceGpuDeviceId.value))
 const voiceActiveDeviceLabel = computed(() => {
-  if (voiceActiveDevice.value === 'cuda') return voiceCudaDeviceLabels.value.join('、') || 'NVIDIA GPU'
-  if (voiceActiveDevice.value === 'cpu') return 'CPU'
-  if (voiceDevicePreference.value === 'cuda') return voiceCudaDeviceLabels.value.join('、') || 'NVIDIA GPU'
-  return 'CPU'
+  const device = voiceActiveDevice.value ? normalizeVoiceDevice(voiceActiveDevice.value) : voiceDevicePreference.value
+  if (device === 'cpu') return 'CPU'
+  return voiceGpuDeviceNames(voiceGpuStatus.value, device).join('、') || labelForVoiceDevice(device)
 })
 
 const copiedKey = ref('')
@@ -1119,7 +1120,7 @@ const applyVoiceTranscriptionStatus = (status) => {
   if (!status || typeof status !== 'object') return
   voiceDownloadSource.value = status.modelDownloadSource === 'hf-mirror' ? 'hf-mirror' : 'huggingface'
   const requestedDevice = String(status.requestedDevice || status.device || 'cpu').trim().toLowerCase()
-  voiceDevicePreference.value = requestedDevice === 'cuda' ? 'cuda' : 'cpu'
+  voiceDevicePreference.value = normalizeVoiceDevice(requestedDevice)
   voiceDeviceSource.value = String(status.deviceSource || 'default').trim() || 'default'
   voiceActiveDevice.value = String(status.activeDevice || '').trim().toLowerCase()
   voiceSupportedDevices.value = Array.isArray(status.supportedDevices) ? status.supportedDevices : ['cpu', 'cuda']
@@ -1167,6 +1168,7 @@ const applyVoiceTranscriptionStatus = (status) => {
   }).filter((item) => item.id)
   voiceStatusReason.value = String(status.reason || '').trim()
   voiceCuda.value = status.cuda && typeof status.cuda === 'object' ? status.cuda : null
+  voiceAppleGpu.value = status.appleGpu && typeof status.appleGpu === 'object' ? status.appleGpu : null
   voiceFallbackReason.value = String(status.fallbackReason || '').trim()
   scheduleVoiceModelDownloadPolling()
 }
@@ -1538,8 +1540,8 @@ const setVoiceDownloadSource = async (event) => {
 
 const setVoiceDevice = async (device) => {
   const next = String(device || '').trim().toLowerCase()
-  if (!['cpu', 'cuda'].includes(next) || voiceDeviceBusy.value || voiceDeviceLocked.value) return
-  if (next === 'cuda' && !voiceCudaAvailable.value) return
+  if (!['cpu', 'cuda', 'metal'].includes(next) || voiceDeviceBusy.value || voiceDeviceLocked.value) return
+  if (next !== 'cpu' && (next !== voiceGpuDeviceId.value || !voiceCudaAvailable.value)) return
 
   voiceDeviceBusy.value = true
   voiceDeviceError.value = ''

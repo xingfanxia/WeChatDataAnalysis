@@ -38,11 +38,13 @@ Fork code lives in new modules so upstream merges stay small:
 | `src/wechat_decrypt_tool/insights/` | contact/group activity index, triage queries, list snapshots |
 | `src/wechat_decrypt_tool/local_edits/`, `routers/local_edits.py` | revoked originals and the fork-only edit overlay (UI only, no agent tool may change it); never writes to WeChat (`docs/fork/local-edits.md`) |
 | `src/wechat_decrypt_tool/standalone_export/` | unsealed exports: fork-written export styles and HTML viewer script |
+| `src/wechat_decrypt_tool/asr_apple.py`, `frontend/lib/voice-devices.js` | voice transcription on the Apple GPU (MLX) and the `metal` device in the UI (`docs/fork/voice-transcription.md`) |
 | `src/wechat_decrypt_tool/safe_fetch.py` | the only way backend code may fetch a URL that came from message data or a query parameter |
 | `frontend/pages/ai.vue`, `frontend/components/ai/` | AI assistant UI |
 | `desktop/src/fork-standalone.cjs`, `desktop/electron-builder.fork.cjs` | desktop shell in standalone mode (own identity, no native core/updater) and its build config |
 | `tools/fork/` | service, LaunchAgent and desktop build scripts (`docs/fork/running.md`) |
 | `tools/fork/experiments/local-write/` | copy-only write-back experiment, run inside a sandbox that denies writes to WeChat's directories |
+| `tools/fork/experiments/wechat-send/` | manual spike that drives the official WeChat client through the accessibility API (`docs/fork/send-message.md`); nothing in the backend calls it, and no agent tool may send messages |
 | `docs/fork/` | fork documentation |
 
 Edits to upstream files should be minimal and local (a call into fork code),
@@ -50,10 +52,11 @@ not rewrites.
 
 ## Working here
 
-- Backend: `uv sync --no-editable --extra semantic-search-gpu`, then `WECHAT_TOOL_PORT=<port> uv run --no-sync main.py`.
-  The extra (PyTorch, Apple Silicon only) runs semantic search's GPU model; without it the
-  backend falls back to the CPU model, and an index built with the GPU model must be rebuilt
-  (`docs/fork/semantic-search.md`).
+- Backend: `uv sync --no-editable --extra voice-transcription --extra voice-transcription-apple --extra semantic-search-gpu`
+  (the extras are optional: voice transcription, and semantic search's GPU model; the Apple
+  ones install nothing off Apple Silicon), then `WECHAT_TOOL_PORT=<port> uv run --no-sync main.py`.
+  Without `semantic-search-gpu` the backend falls back to the CPU embedding model, and an index
+  built with the GPU model must be rebuilt (`docs/fork/semantic-search.md`).
   Port `10392` belongs to the installed wuuud app; use another one.
   A backend started on the repo's `output/` becomes the syncing backend for it (it mirrors
   WeChat's live databases, archives deletions and maintains the search index). For a

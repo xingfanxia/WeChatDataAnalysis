@@ -64,6 +64,7 @@ from .runtime_settings import (
     VOICE_MODEL_DOWNLOAD_ENDPOINTS,
     VOICE_TRANSCRIPTION_DEVICE_CPU,
     VOICE_TRANSCRIPTION_DEVICE_CUDA,
+    VOICE_TRANSCRIPTION_DEVICE_METAL,
     read_effective_voice_transcription_device,
     read_effective_voice_transcription_model,
     read_voice_model_download_source,
@@ -77,6 +78,7 @@ from .asr_models import (
     dependency_status, model_files_ready, verify_model_files,
 )
 from .asr_worker import AsrCancelled, AsrError, ProcessBackend, probe_qwen_cuda
+from .asr_apple import device_report as apple_gpu_report
 
 
 VOICE_MODEL_CATALOG: tuple[dict[str, Any], ...] = (
@@ -589,6 +591,9 @@ class VoiceTranscriptionConfig:
         if spec and (device_source == "default" or
                      (device_source != "env" and (migrated_from or model_source == "default"))):
             device = spec["devices"][0]
+        if not spec and device == VOICE_TRANSCRIPTION_DEVICE_METAL:
+            # fork：faster-whisper 只有 CPU 和 CUDA；从 Apple GPU 模型换回 Whisper 时用 CPU。
+            device = VOICE_TRANSCRIPTION_DEVICE_CPU
         compute_type = str(os.environ.get("WECHAT_TOOL_WHISPER_COMPUTE_TYPE") or "").strip()
         if not compute_type:
             compute_type = "float16" if device == VOICE_TRANSCRIPTION_DEVICE_CUDA else "int8"
@@ -1529,8 +1534,10 @@ class VoiceTranscriptionService:
         cuda = probe_cuda()
         if spec and spec["backend"] == "qwen-hf":
             cuda = probe_qwen_cuda() if dependency_available else dict(available=False, deviceCount=0, devices=[], reason=runtime_reason)
+        apple_gpu = apple_gpu_report()
         device_supported = not spec or self.config.device in spec["devices"]
         device_ready = device_supported and (not spec or self.config.device != "cuda" or cuda["available"])
+        device_ready = device_ready and (self.config.device != VOICE_TRANSCRIPTION_DEVICE_METAL or apple_gpu["available"])
         fallback_reason = self._fallback_reason
         if not spec and not fallback_reason and self.config.device == VOICE_TRANSCRIPTION_DEVICE_CUDA and not cuda["available"]:
             fallback_reason = f"{cuda['reason']} 首次识别会自动回退到 CPU。"
@@ -1554,7 +1561,8 @@ class VoiceTranscriptionService:
         elif not device_supported:
             reason = "当前模型不支持所选设备，请在设置中选择匹配的模型和设备。"
         elif not device_ready:
-            reason = str(cuda.get("reason") or "当前模型所需的 GPU 不可用，请选择 CPU 模型。")
+            gpu_report = apple_gpu if self.config.device == VOICE_TRANSCRIPTION_DEVICE_METAL else cuda
+            reason = str(gpu_report.get("reason") or "当前模型所需的 GPU 不可用，请选择 CPU 模型。")
         elif not model_ready:
             reason = str(model_readiness.get("reason") or "Whisper 模型尚未准备好。")
             if can_prepare_model:
@@ -1592,8 +1600,11 @@ class VoiceTranscriptionService:
             "modelLoaded": self._model is not None and getattr(self._model, "is_loaded", True),
             "numWorkers": self._model_num_workers,
             "cuda": cuda,
+            "appleGpu": apple_gpu,
             "requestedDeviceAvailable": bool(
-                device_supported and (self.config.device != VOICE_TRANSCRIPTION_DEVICE_CUDA or cuda["available"])
+                device_supported
+                and (self.config.device != VOICE_TRANSCRIPTION_DEVICE_CUDA or cuda["available"])
+                and (self.config.device != VOICE_TRANSCRIPTION_DEVICE_METAL or apple_gpu["available"])
             ),
             "usingFallback": bool(self._fallback_reason),
             "fallbackReason": fallback_reason,
@@ -2209,6 +2220,8 @@ class VoiceTranscriptionService:
         不加载模型、不触发识别；旧缓存可能写回简体文本和版本号。
         缓存主键包含 source_hash（音频内容哈希），批量场景下无法预先计算，
         而同一 svr_id 的语音内容唯一，因此按 (server_id, model, language) 匹配最新记录。
+        fork：当前模型没有转写时，退回其他模型最近的一条（结果里的 model 是实际产出它的模型），
+        换模型后已有的转写不会从界面和 MCP 里消失；单条和批量识别仍只认当前模型的缓存。
         """
         result: dict[int, dict[str, Any]] = {}
         ids: list[int] = []
@@ -2236,10 +2249,10 @@ class VoiceTranscriptionService:
                 conn = sqlite3.connect(str(path))
                 self._ensure_cache_schema(conn)
                 rows = conn.execute(
-                    "SELECT server_id, source_hash, text, detected_language, duration, text_version FROM transcript "
-                    f"WHERE model = ? AND language = ? AND server_id IN ({placeholders}) "
-                    "ORDER BY updated_at DESC",
-                    (self._cache_model, self.config.language, *ids),
+                    "SELECT server_id, source_hash, text, detected_language, duration, text_version, model FROM transcript "
+                    f"WHERE language = ? AND server_id IN ({placeholders}) AND (model = ? OR trim(text) <> '') "
+                    "ORDER BY model = ? DESC, updated_at DESC",
+                    (self.config.language, *ids, self._cache_model, self._cache_model),
                 ).fetchall()
                 normalized_rows = []
                 for row in rows or []:
@@ -2254,11 +2267,11 @@ class VoiceTranscriptionService:
                                 time.time(),
                                 int(row[0]),
                                 str(row[1]),
-                                self._cache_model,
+                                str(row[6]),
                                 self.config.language,
                             ),
                         )
-                    normalized_rows.append((row[0], normalized_text, row[3], row[4]))
+                    normalized_rows.append((row[0], normalized_text, row[3], row[4], row[6]))
                 conn.commit()
                 rows = normalized_rows
             except VoiceTranscriptionError:
@@ -2279,7 +2292,7 @@ class VoiceTranscriptionService:
                 "text": str(row[1] or ""),
                 "language": str(row[2] or self.config.language),
                 "duration": float(row[3] or 0.0),
-                "model": _public_model_name(self.config.model),
+                "model": _public_model_name(str(row[4]).split("@", 1)[0]),
                 "cached": True,
             }
         return result
@@ -3545,8 +3558,8 @@ def set_voice_transcription_device(device: str) -> dict[str, Any]:
     """Persist a user preference and make it effective for subsequent requests."""
 
     normalized = str(device or "").strip().lower()
-    if normalized not in {VOICE_TRANSCRIPTION_DEVICE_CPU, VOICE_TRANSCRIPTION_DEVICE_CUDA}:
-        raise VoiceTranscriptionError("invalid_device", "推理设备只支持 CPU 或 NVIDIA GPU。")
+    if normalized not in {VOICE_TRANSCRIPTION_DEVICE_CPU, VOICE_TRANSCRIPTION_DEVICE_CUDA, VOICE_TRANSCRIPTION_DEVICE_METAL}:
+        raise VoiceTranscriptionError("invalid_device", "推理设备只支持 CPU、NVIDIA GPU 或 Apple GPU。")
 
     _configured, source = read_effective_voice_transcription_device()
     if source == "env":
@@ -3558,7 +3571,7 @@ def set_voice_transcription_device(device: str) -> dict[str, Any]:
     current_service = get_voice_transcription_service()
     current_model = current_service.config.model
     spec = ASR_MODEL_SPECS.get(current_model)
-    if spec and normalized not in spec["devices"]:
+    if (spec and normalized not in spec["devices"]) or (not spec and normalized == VOICE_TRANSCRIPTION_DEVICE_METAL):
         raise VoiceTranscriptionError("invalid_device", "当前模型不支持该设备，请先选择对应的 CPU 或 GPU 模型。")
     _begin_voice_model_deletion(current_model)
     try:
@@ -3599,6 +3612,8 @@ def set_voice_transcription_model(model: str) -> dict[str, Any]:
             raise VoiceTranscriptionError("model_not_ready", "请先下载完整模型，再选择使用。")
         if target_device == "cuda" and not probe_qwen_cuda()["available"]:
             raise VoiceTranscriptionError("gpu_unavailable", "Qwen GPU 运行环境不可用，请检查 GPU 组件和驱动，或选择 CPU 模型。")
+        if target_device == VOICE_TRANSCRIPTION_DEVICE_METAL and not apple_gpu_report()["available"]:
+            raise VoiceTranscriptionError("gpu_unavailable", "这台电脑没有可用的 Apple GPU，请选择 CPU 模型。")
     _begin_voice_model_deletion(current_model)
     try:
         if target_device is not None:

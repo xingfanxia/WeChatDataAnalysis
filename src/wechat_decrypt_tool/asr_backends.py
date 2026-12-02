@@ -175,4 +175,7 @@ class QwenGpuBackend:
 
 
 def load_backend(backend: str, folder: str, threads: int):
+    if backend == "mlx":
+        from .asr_apple import MlxBackend
+        return MlxBackend(Path(folder), threads)
     return {"zipformer": ZipformerBackend, "qwen-onnx": QwenOnnxBackend, "qwen-hf": QwenGpuBackend}[backend](Path(folder), threads)

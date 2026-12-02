@@ -44,7 +44,12 @@ voice-transcription = [
     "faster-whisper>=1.1.0",
     "opencc-python-reimplemented>=0.1.7",
     "sherpa-onnx==1.13.8",
-    "sherpa-onnx-core==1.13.8; sys_platform == 'win32'",
+    # fork：macOS 的 sherpa-onnx wheel 也要 core 包里的 libonnxruntime，缺了 Zipformer 加载失败。
+    "sherpa-onnx-core==1.13.8; sys_platform == 'win32' or sys_platform == 'darwin'",
+]
+# fork：Apple 芯片的 GPU（MLX）上跑语音识别（docs/fork/voice-transcription.md）。
+voice-transcription-apple = [
+    "mlx-audio==0.6.9; sys_platform == 'darwin' and platform_machine == 'arm64'",
 ]
 # GPU 运行组件单独安装，CPU 安装包不引入 PyTorch。
 voice-transcription-gpu = [
