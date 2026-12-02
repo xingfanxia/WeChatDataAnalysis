@@ -69,4 +69,4 @@
 - `src/wechat_decrypt_tool/standalone_export/`：`sealing_enabled()` 开关、加密拒绝、未封签的返回字段，fork 的样式（`styles.py`）和聊天查看器脚本（`chat_runtime.py`）。
 - 跳过封签的地方都是一行判断调用上面的开关：`export_integrity.py`、`native_core_export.py`、`chat_export_service.py`、`sns_export_service.py`、`chat_incremental_export.py`、`routers/record_export.py`、`routers/chat_contacts.py`（导出相关函数）、`routers/account_archive_export.py`，以及 `frontend/pages/contacts.vue` 的浏览器写文件函数。
 - 在独立模式下误调闭源组件会直接报错（`load_wce_integrity_native`、`seal_export_manifest` 在独立模式下拒绝执行）。
-- 测试：`tests/test_fork_exports.py`。每个用例都让 `wce_integrity` 无法导入、把闭源组件和原生核心的入口换成「一调用就失败」，并拦截外连。设 `WECHAT_TOOL_STANDALONE=0` 时恢复上游的封签行为，上游原有的封签测试就在这个模式下跑。
+- 测试：`tests/test_fork_exports.py`。每个用例都让 `wce_integrity` 无法导入、把闭源组件和原生核心的入口换成「一调用就失败」，并拦截外连。设 `WECHAT_TOOL_STANDALONE=0` 时恢复上游的封签行为，上游原有的封签测试就在这个模式下跑；它们要用上游只有 Windows 版的 `wce_integrity`，在 macOS 上按 `tests/fork_test_policy.py` 跳过。

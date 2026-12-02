@@ -971,6 +971,11 @@ def compute_weekday_hour_heatmap(*, account_dir: Path, year: int, sender_usernam
     )
 
 
+def _is_night_companion_candidate(username: str) -> bool:
+    # 公众号/服务号/企业微信（@openim）都不是守夜人；_should_keep_session 会保留 @openim。
+    return _should_keep_session(username, include_official=False) and not username.endswith("@openim")
+
+
 def _empty_night_companion() -> dict[str, Any]:
     return {
         "nightMessagesTotal": 0,
@@ -1110,7 +1115,7 @@ def _compute_night_companion_from_index(
             if not u or cnt <= 0:
                 continue
             # 排除公众号/服务号/企业微信等非真人会话，计数与 partner 口径保持一致。
-            if not _should_keep_session(u, include_official=False):
+            if not _is_night_companion_candidate(u):
                 continue
             total += cnt
             mine += sent
@@ -1251,7 +1256,7 @@ def _compute_night_companion_fallback(
                 if not username or username.endswith("@chatroom"):
                     continue
                 # 排除公众号/服务号/企业微信等非真人会话，与索引路径口径一致。
-                if not _should_keep_session(username, include_official=False):
+                if not _is_night_companion_candidate(username):
                     continue
 
                 qt = _quote_ident(table_name)
