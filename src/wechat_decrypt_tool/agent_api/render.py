@@ -371,7 +371,7 @@ def _js_number(text: str) -> float:
     return float("nan")
 
 
-def _voice_seconds(duration: str) -> int:
+def _window_voice_seconds(duration: str) -> int:
     """formatters.js getVoiceDurationInSeconds(voiceDuration), the number MessageContent.vue shows: the
     duration in milliseconds (Number()), not finite or <= 0 -> 0, else max(1, Math.round(ms / 1000)).
     0 (the window would print 0") and anything over _MAX_SHOWN_SECONDS are not returned."""
@@ -423,8 +423,8 @@ def window_presentation(w: dict[str, str], is_chat_room: bool) -> dict[str, str]
     elif placeholder:
         shown["text"] = placeholder
         # A length only as the window formats it: never the stored text.
-        if render == "voice" and _voice_seconds(w["duration"]):
-            shown["seconds"] = _voice_seconds(w["duration"])
+        if render == "voice" and _window_voice_seconds(w["duration"]):
+            shown["seconds"] = _window_voice_seconds(w["duration"])
         elif render == "video" and _video_length(w["duration"]):
             shown["length"] = _video_length(w["duration"])
     else:
