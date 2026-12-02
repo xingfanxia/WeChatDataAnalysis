@@ -52,9 +52,10 @@ voice-transcription-gpu = [
     "transformers==5.17.0",
 ]
 # fork：语义搜索在 Apple 芯片 GPU（PyTorch MPS）上跑更准的嵌入模型（docs/fork/semantic-search.md）。
-# 版本与 voice-transcription-gpu 保持一致，两个 extra 可同时安装。
+# 用 torch 2.15：本机实测嵌入工作进程构建时的峰值内存约 3 GB，voice-transcription-gpu 固定的 2.9.1 约 17 GB。
+# torch 版本不同，所以两个 extra 互斥（见 [tool.uv] conflicts）；voice-transcription-gpu 只用于 Windows + NVIDIA。
 semantic-search-gpu = [
-    "torch==2.9.1; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "torch==2.15.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
     "transformers==5.17.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
 ]
 
@@ -90,6 +91,15 @@ include = [
 
 [tool.uv]
 find-links = ["./tools/key_wheels/"]
+# fork：两个 GPU extra 固定了不同的 torch 版本。
+conflicts = [
+    [{ extra = "voice-transcription-gpu" }, { extra = "semantic-search-gpu" }],
+]
+# 声明 conflicts 后 uv 会重新分叉求解，不加约束会顺带把基础环境的 fastapi / starlette 升到新大版本。
+constraint-dependencies = [
+    "fastapi==0.115.13; python_full_version < '3.14'",
+    "starlette==0.46.2; python_full_version < '3.14'",
+]
 
 [[tool.uv.index]]
 name = "pytorch-cu128"

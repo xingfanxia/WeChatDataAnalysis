@@ -25,7 +25,7 @@ uv sync --no-editable --extra semantic-search-gpu   # 后端依赖装进 .venv�
 (cd frontend && npm ci)                             # 前端依赖
 ```
 
-`semantic-search-gpu` 只在 Apple 芯片的 Mac 上安装 PyTorch，语义搜索用它在 GPU 上跑更准的嵌入模型（[semantic-search.md](semantic-search.md)）。不带这个 extra 也能运行，语义搜索退回 CPU 模型；之前用 GPU 模型建的索引这时不能查，要重建。所以以后重新 `uv sync` 时也要带上它。`tools/fork/service.sh status` 会显示当前是哪种。
+`semantic-search-gpu` 只在 Apple 芯片的 Mac 上安装 PyTorch（约 700 MB），语义搜索用它在 GPU 上跑更准的嵌入模型（[semantic-search.md](semantic-search.md)）；它和 Windows 用的 `voice-transcription-gpu` 互斥。不带这个 extra 也能运行，语义搜索退回 CPU 模型；之前用 GPU 模型建的索引这时不能查，要重建。所以以后重新 `uv sync` 时也要带上它。`tools/fork/service.sh status` 会显示当前是哪种。
 
 ## 方式一：后台服务
 

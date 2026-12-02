@@ -154,8 +154,10 @@ class TorchEmbedder:
         *,
         threads: int = 4,
         device: Optional[str] = None,
-        batch_size: int = 64,
-        batch_tokens: int = 8192,
+        # Measured on an M4 Max with the GPU model (chunks/s): 16 sequences / 2048 padded
+        # tokens per forward pass ~120, 32 / 4096 ~111, 64 / 8192 ~102, 128 / 16384 ~82.
+        batch_size: int = 16,
+        batch_tokens: int = 2048,
         max_length: Optional[int] = None,
     ):
         import torch
