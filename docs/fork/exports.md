@@ -46,7 +46,8 @@
 - 只用本机已有的文件（解密库、`resource/`、微信的本地缓存）。导出不调用 WxCDN，也不受「自动获取原图」开关影响。
 - 本地没有原文件时页面里留占位：聊天记录显示消息原有的文字（如「[视频]」），图片加载失败显示「[图片] 未能加载」，合并聊天记录弹窗里显示「未导出」，朋友圈显示「图片未导出 / 视频未导出」。缺失数量在任务进度的 `mediaMissing`，明细在聊天记录 ZIP 的 `report.json` → `missingMedia`。
 - 仍会连外网的情况，和[外连审计](network-audit.md)里一致：勾选「下载远程媒体」（默认关）时下载链接缩略图等；朋友圈导出和朋友圈页面一样，本地缓存没有时从朋友圈 CDN 取图；导出的 HTML 里，本地缺失而消息自带 `http(s)` 地址的表情或缩略图，打开页面时由浏览器直接加载。
-- 已知问题（未修）：境外注册账号的朋友圈图片走 `*.c2c.wechat.com`，不在 `sns_media.is_allowed_sns_media_host` 的白名单里，朋友圈页面和导出都取不到这些图，导出里显示占位。
+- 境外注册账号的朋友圈媒体在 `*.c2c.wechat.com`（图片 `mmsns.`，视频、视频封面、实况 `snsvideo.`）和少量 `*.hk.wechat.com` 上。它们是腾讯同一套 CDN 的境外域名（`mmsns.c2c.wechat.com` 是 `mmsns.qpic.cn` 的别名，`snsvideo.c2c.wechat.com` 是 `socwxsns.video.qq.com` 的别名），取图、解密、缓存和 `*.qpic.cn` 完全一样，朋友圈页面和导出都能显示。`snsvideo.c2c.wechat.com` 的 HTTPS 证书不含这个名字，所以和 `vweixinf.tc.qq.com` 一样改连 `socwxsns.video.qq.com`（`sns_media._SNS_CDN_TLS_HOST_ALIASES`）。2026-12-02 抽样：缩略图 39/40、原图 38/40、视频封面 29/30、视频 10/10、实况 9/10 成功，失败的是 CDN 返回 404/400 的失效链接，与 `*.qpic.cn` 抽样的失败率相当。
+- 朋友圈视频超过 200 MB 不下载（所有主机一样），页面报错、导出里显示「视频未导出」。
 
 ## 文件写到哪里
 

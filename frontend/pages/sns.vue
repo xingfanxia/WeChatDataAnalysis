@@ -1123,7 +1123,7 @@ import { usePrivacyStore } from '~/stores/privacy'
 import { parseTextWithEmoji } from '~/lib/wechat-emojis'
 import { SNS_SETTING_USE_CACHE_KEY, readLocalBoolSetting } from '~/lib/desktop-settings'
 import { reportServerErrorFromError, reportServerErrorFromResponse } from '~/lib/server-error-logging'
-import { selectSnsImageSource } from '~/lib/sns-media-source'
+import { isSnsCdnHost, isSnsVideoCdnHost, selectSnsImageSource } from '~/lib/sns-media-source'
 
 useHead({ title: '朋友圈 - 微信数据分析助手' })
 
@@ -2664,7 +2664,7 @@ const upgradeTencentHttps = (u) => {
   if (!/^http:\/\//i.test(raw)) return raw
   try {
     const host = new URL(raw).hostname.toLowerCase()
-    if (host.endsWith('.qpic.cn') || host.endsWith('.qlogo.cn') || host.endsWith('.tc.qq.com') || host.endsWith('.video.qq.com')) {
+    if (isSnsCdnHost(host)) {
       return raw.replace(/^http:\/\//i, 'https://')
     }
   } catch {}
@@ -2715,13 +2715,8 @@ const getSnsMediaUrl = (post, m, idx, rawUrl, options = {}) => {
     try {
       const host = new URL(raw).hostname.toLowerCase()
       const isThumbRequest = selectedSource.kind === 'thumbnail'
-      if (
-        host.endsWith('.qpic.cn')
-        || host.endsWith('.qlogo.cn')
-        || host.endsWith('.tc.qq.com')
-        // video.qq.com 同时承载视频与加密封面，这里只代理封面，避免把视频送进图片接口。
-        || (host.endsWith('.video.qq.com') && isThumbRequest)
-      ) {
+      // 视频 CDN 同时承载视频与加密封面，这里只代理封面，避免把视频送进图片接口。
+      if (isSnsCdnHost(host) && (isThumbRequest || !isSnsVideoCdnHost(host))) {
         const acc = String(selectedAccount.value || '').trim()
         const ct = String(post?.createTime || '').trim()
         const w = String(m?.size?.width || m?.size?.w || '').trim()

@@ -112,6 +112,16 @@ def test_body_size_is_capped(monkeypatch):
         safe_fetch.fetch_public("http://example.com/", max_bytes=1024)
 
 
+def test_sink_streams_the_body_under_the_same_cap(monkeypatch):
+    _dns(monkeypatch, {"example.com": PUBLIC})
+    _mock_http(monkeypatch, lambda request: httpx.Response(200, content=b"x" * 2048))
+    sink = io.BytesIO()
+    result = safe_fetch.fetch_public("http://example.com/", max_bytes=4096, sink=sink)
+    assert result.content == b"" and sink.getvalue() == b"x" * 2048
+    with pytest.raises(safe_fetch.FetchTooLarge):
+        safe_fetch.fetch_public("http://example.com/", max_bytes=1024, sink=io.BytesIO())
+
+
 def test_raster_image_accepts_only_decodable_rasters():
     data, mime = safe_fetch.raster_image(_png())
     assert mime == "image/png"

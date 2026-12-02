@@ -9,8 +9,9 @@ Every hop of every request:
   against the original host name, so a second DNS answer cannot redirect it;
 - redirects are followed by hand and each target is checked the same way.
 
-Bodies are size-capped. `raster_image()` accepts only bytes that decode as a
-raster image and reports the type it decoded, never the remote's claim.
+Bodies are size-capped, in memory or, with `sink`, streamed to a file.
+`raster_image()` accepts only bytes that decode as a raster image and reports
+the type it decoded, never the remote's claim.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ import io
 import ipaddress
 import socket
 from dataclasses import dataclass, field
-from typing import Callable, Mapping, Optional
+from typing import BinaryIO, Callable, Mapping, Optional
 from urllib.parse import urljoin, urlsplit
 
 import httpx
@@ -138,8 +139,13 @@ def fetch_public(
     max_bytes: int = DEFAULT_MAX_BYTES,
     max_redirects: int = DEFAULT_MAX_REDIRECTS,
     host_allowed: Optional[Callable[[str], bool]] = None,
+    sink: Optional[BinaryIO] = None,
 ) -> FetchResult:
-    """Fetch `url` under the rules in the module docstring. Blocking; see `fetch_public_async`."""
+    """Fetch `url` under the rules in the module docstring. Blocking; see `fetch_public_async`.
+
+    With `sink`, the final response body is written to it chunk by chunk (still
+    capped at `max_bytes`) and `FetchResult.content` is empty.
+    """
 
     current = str(url or "").strip()
     method = method.upper()
@@ -176,7 +182,10 @@ def fetch_public(
                         total += len(chunk)
                         if total > max_bytes:
                             raise FetchTooLarge("response too large")
-                        chunks.append(chunk)
+                        if sink is not None:
+                            sink.write(chunk)
+                        else:
+                            chunks.append(chunk)
                 return FetchResult(current, response.status_code, response.headers, b"".join(chunks))
             finally:
                 response.close()

@@ -4,6 +4,8 @@ import test from 'node:test'
 import {
   getSnsOriginalImageSource,
   getSnsThumbnailImageSource,
+  isSnsCdnHost,
+  isSnsVideoCdnHost,
   selectSnsImageSource,
 } from '../lib/sns-media-source.js'
 
@@ -115,4 +117,21 @@ test('video cover uses thumb token and explicit video decryption key', () => {
       variant: '',
     },
   )
+})
+
+test('overseas Moments CDN hosts are proxied like the mainland ones', () => {
+  for (const host of ['mmsns.qpic.cn', 'vweixinthumb.tc.qq.com', 'mmsns.c2c.wechat.com', 'snsvideo.c2c.wechat.com', 'MMSNS.HK.WECHAT.COM']) {
+    assert.equal(isSnsCdnHost(host), true, host)
+  }
+  // Suffix match only: look-alike and bare parent domains stay direct.
+  for (const host of ['c2c.wechat.com', 'evilc2c.wechat.com', 'mmsns.c2c.wechat.com.example.org', 'www.wechat.com', 'example.com', '']) {
+    assert.equal(isSnsCdnHost(host), false, host)
+  }
+})
+
+test('only video CDN hosts restrict the image endpoint to covers', () => {
+  assert.equal(isSnsVideoCdnHost('snsvideo.c2c.wechat.com'), true)
+  assert.equal(isSnsVideoCdnHost('szwxsns.video.qq.com'), true)
+  assert.equal(isSnsVideoCdnHost('mmsns.c2c.wechat.com'), false)
+  assert.equal(isSnsVideoCdnHost('mmsns.qpic.cn'), false)
 })

@@ -17,7 +17,7 @@ Important notes (empirical, matches current repo behavior):
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Optional
+from typing import BinaryIO, Optional
 from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit
 import asyncio
 import atexit
@@ -36,6 +36,7 @@ import time
 import httpx
 from fastapi import HTTPException
 
+from . import safe_fetch
 from .logging_config import get_logger
 
 logger = get_logger(__name__)
@@ -60,12 +61,23 @@ class SnsRemoteMediaDecodeError(RuntimeError):
     """Raised when the CDN returned bytes but they cannot be decoded as requested media."""
 
 
+_SNS_MEDIA_HOST_SUFFIXES = (
+    # Images: qpic/qlogo. Thumbs: *.tc.qq.com. Videos/live photos: *.video.qq.com.
+    ".qpic.cn",
+    ".qlogo.cn",
+    ".tc.qq.com",
+    ".video.qq.com",
+    # Accounts registered outside mainland China: Tencent's overseas names for
+    # the same CDN (mmsns.c2c.wechat.com -> mmsns.qpic.cn,
+    # snsvideo.c2c.wechat.com -> socwxsns.video.qq.com; mmsns.hk.wechat.com likewise).
+    ".c2c.wechat.com",
+    ".hk.wechat.com",
+)
+
+
 def is_allowed_sns_media_host(host: str) -> bool:
     h = str(host or "").strip().lower()
-    if not h:
-        return False
-    # Images: qpic/qlogo. Thumbs: *.tc.qq.com. Videos/live photos: *.video.qq.com.
-    return h.endswith(".qpic.cn") or h.endswith(".qlogo.cn") or h.endswith(".tc.qq.com") or h.endswith(".video.qq.com")
+    return bool(h) and h.endswith(_SNS_MEDIA_HOST_SUFFIXES)
 
 
 def normalize_sns_cache_url(url: str) -> str:
@@ -181,11 +193,12 @@ def _sns_cdn_media_source(url: str) -> str:
 
 # These hosts resolve via CNAME to socwxsns.video.qq.com and serve its
 # *.video.qq.com certificate, so https only passes verification under the CNAME
-# target. Checked 2026-10 (SAN has no *.tc.qq.com); re-check with
-# `openssl s_client -connect <host>:443 -verify_hostname <host>` before removing.
+# target. Checked 2026-10 (SAN has no *.tc.qq.com) and 2026-12 (no *.c2c.wechat.com);
+# re-check with `openssl s_client -connect <host>:443 -verify_hostname <host>` before removing.
 _SNS_CDN_TLS_HOST_ALIASES = {
     "vweixinthumb.tc.qq.com": "socwxsns.video.qq.com",
     "vweixinf.tc.qq.com": "socwxsns.video.qq.com",
+    "snsvideo.c2c.wechat.com": "socwxsns.video.qq.com",
 }
 
 
@@ -561,12 +574,55 @@ def get_cached_sns_remote_video(
     return existing
 
 
+def _check_sns_media_url(url: str) -> None:
+    try:
+        host = str(urlparse(url).hostname or "").lower()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid SNS media URL.")
+    if not is_allowed_sns_media_host(host):
+        raise HTTPException(status_code=400, detail="SNS media host not allowed.")
+
+
+def _fetch_sns_cdn(
+    url: str,
+    *,
+    headers: dict[str, str],
+    max_bytes: int,
+    too_large: str,
+    sink: Optional[BinaryIO] = None,
+) -> safe_fetch.FetchResult:
+    """One SNS CDN request through safe_fetch (public address pinned per hop; the
+    SNS host allowlist is checked on every redirect hop). Blocking.
+
+    A non-200/206 answer raises `httpx.HTTPStatusError` carrying the status code,
+    which callers use to tell a real 404 from other upstream failures.
+    """
+    try:
+        result = safe_fetch.fetch_public(
+            url,
+            headers=headers,
+            timeout=15.0,
+            max_bytes=max_bytes,
+            host_allowed=is_allowed_sns_media_host,
+            sink=sink,
+        )
+    except safe_fetch.FetchTooLarge as exc:
+        raise HTTPException(status_code=400, detail=too_large) from exc
+    if result.status_code not in {200, 206}:
+        request = httpx.Request("GET", result.url)
+        raise httpx.HTTPStatusError(
+            f"Unexpected SNS status {result.status_code}",
+            request=request,
+            response=httpx.Response(result.status_code, headers=result.headers, request=request),
+        )
+    return result
+
+
 async def _download_sns_remote_to_file(
     url: str,
     dest_path: Path,
     *,
     max_bytes: int,
-    client: Optional[httpx.AsyncClient] = None,
     response_meta: Optional[dict[str, object]] = None,
 ) -> tuple[str, str]:
     """Download SNS media to file (streaming) from Tencent CDN.
@@ -576,61 +632,29 @@ async def _download_sns_remote_to_file(
     u = str(url or "").strip()
     if not u:
         return "", ""
+    _check_sns_media_url(u)
 
-    # Safety: only allow Tencent CDN hosts.
-    try:
-        p = urlparse(u)
-        host = str(p.hostname or "").lower()
-        if not is_allowed_sns_media_host(host):
-            raise HTTPException(status_code=400, detail="SNS media host not allowed.")
-    except HTTPException:
-        raise
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid SNS media URL.")
+    headers = {"User-Agent": "MicroMessenger Client", "Accept": "*/*"}
 
-    base_headers = {
-        "User-Agent": "MicroMessenger Client",
-        "Accept": "*/*",
-        # Do not request compression for video streams.
-        "Connection": "keep-alive",
-    }
-
-    async def download(http_client: httpx.AsyncClient) -> tuple[str, str]:
+    def download() -> safe_fetch.FetchResult:
         dest_path.unlink(missing_ok=True)
-        total = 0
-        async with http_client.stream("GET", u, headers=base_headers, timeout=15.0) as resp:
-            if resp.status_code not in {200, 206}:
-                raise httpx.HTTPStatusError(
-                    f"Unexpected SNS status {resp.status_code}",
-                    request=resp.request,
-                    response=resp,
-                )
-            content_type = str(resp.headers.get("Content-Type") or "").strip()
-            x_enc = str(resp.headers.get("x-enc") or "").strip()
-            dest_path.parent.mkdir(parents=True, exist_ok=True)
-            with dest_path.open("wb") as f:
-                async for chunk in resp.aiter_bytes():
-                    if not chunk:
-                        continue
-                    total += len(chunk)
-                    if total > max_bytes:
-                        raise HTTPException(status_code=400, detail="SNS video too large.")
-                    f.write(chunk)
-            if response_meta is not None:
-                response_meta.update(
-                    {
-                        "upstreamStatus": int(resp.status_code),
-                        "responseBytes": int(total),
-                        "contentType": content_type,
-                        "xEnc": x_enc,
-                    }
-                )
-        return content_type, x_enc
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        with dest_path.open("wb") as f:
+            return _fetch_sns_cdn(u, headers=headers, max_bytes=max_bytes, too_large="SNS video too large.", sink=f)
 
-    if client is not None:
-        return await download(client)
-    async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as owned_client:
-        return await download(owned_client)
+    result = await asyncio.to_thread(download)
+    content_type = result.header("Content-Type")
+    x_enc = result.header("x-enc")
+    if response_meta is not None:
+        response_meta.update(
+            {
+                "upstreamStatus": int(result.status_code),
+                "responseBytes": int(dest_path.stat().st_size),
+                "contentType": content_type,
+                "xEnc": x_enc,
+            }
+        )
+    return content_type, x_enc
 
 
 def maybe_decrypt_sns_video_file(path: Path, key: str) -> bool:
@@ -689,7 +713,6 @@ async def materialize_sns_remote_video(
     key: str,
     token: str,
     use_cache: bool,
-    client: Optional[httpx.AsyncClient] = None,
     diagnostic_id: str = "",
 ) -> Optional[Path]:
     """Download SNS video from CDN, decrypt (if needed), and return a local mp4 path."""
@@ -718,7 +741,6 @@ async def materialize_sns_remote_video(
             fixed_url,
             tmp_path,
             max_bytes=200 * 1024 * 1024,
-            client=client,
             response_meta=response_meta,
         )
     except Exception as exc:
@@ -958,51 +980,39 @@ def _sniff_image_mime_from_file(path: Path) -> str:
 async def _download_sns_remote_bytes(
     url: str,
     *,
-    client: Optional[httpx.AsyncClient] = None,
     response_meta: Optional[dict[str, object]] = None,
 ) -> tuple[bytes, str, str]:
-    """Download SNS media bytes from Tencent CDN with a few safe header variants."""
+    """Download SNS media bytes from Tencent CDN."""
     u = str(url or "").strip()
     if not u:
         return b"", "", ""
+    _check_sns_media_url(u)
 
-    max_bytes = 25 * 1024 * 1024
-
-    base_headers = {
+    headers = {
         "User-Agent": "MicroMessenger Client",
         "Accept": "*/*",
         "Accept-Language": "zh-CN,zh;q=0.9",
-        "Connection": "keep-alive",
     }
-
-    async def download(http_client: httpx.AsyncClient) -> tuple[bytes, str, str]:
-        resp = await http_client.get(u, headers=base_headers, timeout=15.0)
-        if resp.status_code not in {200, 206}:
-            raise httpx.HTTPStatusError(
-                f"Unexpected SNS status {resp.status_code}",
-                request=resp.request,
-                response=resp,
-            )
-        payload = bytes(resp.content or b"")
-        if len(payload) > max_bytes:
-            raise HTTPException(status_code=400, detail="SNS media too large (>25MB).")
-        content_type = str(resp.headers.get("Content-Type") or "").strip()
-        x_enc = str(resp.headers.get("x-enc") or "").strip()
-        if response_meta is not None:
-            response_meta.update(
-                {
-                    "upstreamStatus": int(resp.status_code),
-                    "responseBytes": len(payload),
-                    "contentType": content_type,
-                    "xEnc": x_enc,
-                }
-            )
-        return payload, content_type, x_enc
-
-    if client is not None:
-        return await download(client)
-    async with httpx.AsyncClient(timeout=15.0, follow_redirects=False) as owned_client:
-        return await download(owned_client)
+    result = await asyncio.to_thread(
+        _fetch_sns_cdn,
+        u,
+        headers=headers,
+        max_bytes=25 * 1024 * 1024,
+        too_large="SNS media too large (>25MB).",
+    )
+    payload = bytes(result.content or b"")
+    content_type = result.header("Content-Type")
+    x_enc = result.header("x-enc")
+    if response_meta is not None:
+        response_meta.update(
+            {
+                "upstreamStatus": int(result.status_code),
+                "responseBytes": len(payload),
+                "contentType": content_type,
+                "xEnc": x_enc,
+            }
+        )
+    return payload, content_type, x_enc
 
 
 @dataclass(frozen=True)
@@ -1105,7 +1115,6 @@ async def try_fetch_and_decrypt_sns_image_remote(
     key: str,
     token: str,
     use_cache: bool,
-    client: Optional[httpx.AsyncClient] = None,
     diagnostic_id: str = "",
     force_original: bool = False,
 ) -> Optional[SnsRemoteImageResult]:
@@ -1181,7 +1190,6 @@ async def try_fetch_and_decrypt_sns_image_remote(
     try:
         raw, _content_type, x_enc = await _download_sns_remote_bytes(
             u_fixed,
-            client=client,
             response_meta=response_meta,
         )
     except Exception as e:

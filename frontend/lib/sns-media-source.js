@@ -94,3 +94,20 @@ export const selectSnsImageSource = (media, rawUrl = '', { preferFull = false } 
   }
   return { kind: 'placeholder', url: '', token: '', key: '', variant: '' }
 }
+
+// Moments CDN hosts the backend fetches and decrypts (mirrors
+// `sns_media.is_allowed_sns_media_host`). `.c2c.wechat.com` and
+// `.hk.wechat.com` serve accounts registered outside mainland China.
+const SNS_CDN_HOST_SUFFIXES = ['.qpic.cn', '.qlogo.cn', '.tc.qq.com', '.video.qq.com', '.c2c.wechat.com', '.hk.wechat.com']
+
+export const isSnsCdnHost = (host) => {
+  const h = String(host ?? '').trim().toLowerCase()
+  return !!h && SNS_CDN_HOST_SUFFIXES.some((suffix) => h.endsWith(suffix))
+}
+
+// These hosts carry video bodies as well as encrypted covers; only cover
+// (thumbnail) requests belong to the image endpoint.
+export const isSnsVideoCdnHost = (host) => {
+  const h = String(host ?? '').trim().toLowerCase()
+  return h.endsWith('.video.qq.com') || h === 'snsvideo.c2c.wechat.com'
+}
