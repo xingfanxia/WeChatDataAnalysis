@@ -174,3 +174,40 @@ def test_ordinary_rows_select_within_the_bounds():
     for outcome in (plain, packed):
         assert isinstance(outcome, list) and len(outcome) == 2 and outcome[1]["title"] == "b.txt", outcome
     assert SECRET and OTHER_FILE  # fixtures used above
+
+
+# --------------------------------------------------------------------------- the video-metadata helper (first run on ba80bfd)
+
+
+def _peak(fn):
+    tracemalloc.start()
+    try:
+        out = fn()
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    return out, peak
+
+
+def test_video_metadata_helper_bounds_hex_before_converting():
+    from wechat_decrypt_tool.agent_api.tools.messages import _raw_xml
+
+    huge = "0x" + "ab" * (3 * 1024 * 1024)  # 6M hex digits, over the cap
+    out, peak = _peak(lambda: _raw_xml(huge))
+    assert out == "" and peak < 1024 * 1024, f"peak {peak // 1024} KB"
+    within = "0x" + "ab" * (1024 * 1024 - 8)  # just under the cap, not a zstd frame
+    out, peak = _peak(lambda: _raw_xml(within))
+    assert peak < 8 * 1024 * 1024, f"peak {peak // 1024} KB"
+
+
+def test_video_metadata_helper_never_allocates_a_declared_frame_size():
+    from wechat_decrypt_tool.agent_api.tools.messages import _raw_xml
+
+    frame = "0x" + _forged_history_frame(600 * 1024 * 1024).hex()
+    out, peak = _peak(lambda: _raw_xml(frame))
+    assert out == "" and peak < 16 * 1024 * 1024, f"peak {peak // (1024 * 1024)} MB"  # content != declared: no metadata
+    import zstandard
+
+    xml = '<msg><videomsg length="2048" playlength="9" /></msg>'.encode()
+    bare = zstandard.ZstdCompressor().compress(xml).hex()  # bare hex, no 0x: still accepted
+    assert 'playlength="9"' in _raw_xml(bare) and _raw_xml("0x" + "zz") == "" and _raw_xml("0xabc") == ""

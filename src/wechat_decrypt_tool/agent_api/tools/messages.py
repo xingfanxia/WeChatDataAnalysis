@@ -608,23 +608,43 @@ def _raw_xml(value: Any) -> str:
     """Message XML from a /api/chat/messages/raw column (text, or hex of a zstd frame).
 
     Text that already looks like XML is returned unchanged. Only what this helper decodes itself is
-    bounded: hex bytes, and a zstd frame decompressed by streaming (`_bounded_zstd`), at
-    `RAW_XML_MAX_BYTES`; over it the result is "" (no video metadata). This is not a limit on the
-    message path as a whole: the /around route the tools use renders the same row with its own decoder.
+    bounded, the same way as the forwarded-record path: hex is size-checked before any copy or
+    conversion and checked linearly (`_hex_column_bytes`), and a zstd frame is decompressed by streaming
+    (`_bounded_zstd`), at `RAW_XML_MAX_BYTES`; over it the result is "" (no video metadata). This is not a
+    limit on the message path as a whole: the /around route the tools use renders the same row with its
+    own decoder.
     """
 
     text = str(value or "")
     if "<" in text:
         return text
-    text = text.removeprefix("0x")  # the raw route writes binary columns as `0x<hex>`
-    if not re.fullmatch(r"(?:[0-9a-fA-F]{2})+", text):
+    data, status = _hex_column_bytes(text)  # the raw route writes binary columns as `0x<hex>`
+    if status != "ok" or not data:
         return ""
-    data = bytes.fromhex(text)
     if data.startswith(_ZSTD_MAGIC):
         data = _bounded_zstd(data)
     if len(data) > RAW_XML_MAX_BYTES:
         return ""  # no metadata rather than a large read; the caller treats it as unknown
     return data.decode("utf-8", errors="replace")
+
+
+def _hex_column_bytes(text: str) -> tuple[Optional[bytes], str]:
+    """(bytes, "ok"|"too_large"|"invalid") of a binary column as /raw serializes it (`0x<hex>`, or bare hex).
+
+    The size is checked before any copy or conversion (at most 2 * RAW_XML_MAX_BYTES hex digits), and the
+    characters by a linear test, not a regex (a backtracking `(?:..)*` pattern reserves memory per digit pair).
+    """
+
+    start = 2 if text.startswith("0x") else 0
+    digits = len(text) - start
+    if digits > 2 * RAW_XML_MAX_BYTES:
+        return None, "too_large"
+    if digits % 2 or not text.isascii() or not text.isalnum():
+        return None, "invalid"
+    try:
+        return bytes.fromhex(text[start:] if start else text), "ok"
+    except ValueError:
+        return None, "invalid"
 
 
 def _bounded_zstd(data: bytes) -> bytes:
@@ -731,14 +751,12 @@ def _column_state(value: Any) -> tuple[str, Any]:
         return "empty", None
     text = str(value)
     if text.startswith("0x"):
-        if len(text) > 2 + 2 * RAW_XML_MAX_BYTES:  # before any copy or conversion
+        hex_data, status = _hex_column_bytes(text)  # size-checked before any copy or conversion
+        if status == "too_large":
             return "too_large", None
-        if len(text) % 2 or not text.isascii() or not text.isalnum():  # no regex: linear, nothing allocated
+        if hex_data is None:
             return "not_a_record", "the stored message cannot be read."
-        try:
-            data = bytes.fromhex(text[2:])
-        except ValueError:
-            return "not_a_record", "the stored message cannot be read."
+        data = hex_data
     else:
         if len(text) > RAW_XML_MAX_BYTES:
             return "too_large", None
