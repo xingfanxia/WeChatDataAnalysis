@@ -130,7 +130,7 @@ class VoiceTranscriptionCacheLookupRequest(BaseModel):
 
 
 class VoiceTranscriptionSettingsRequest(BaseModel):
-    device: Optional[str] = Field(None, description="推理设备：cpu 或 cuda")
+    device: Optional[str] = Field(None, description="推理设备：cpu、cuda 或 metal（Apple GPU）")
     model: Optional[str] = Field(None, description="本地语音模型")
     download_source: Optional[Literal["huggingface", "hf-mirror"]] = Field(None, description="语音模型下载源")
 

@@ -26,6 +26,8 @@ DEFAULT_ENV_FILENAME = ".env"
 LOOPBACK_BACKEND_HOST = "127.0.0.1"
 VOICE_TRANSCRIPTION_DEVICE_CPU = "cpu"
 VOICE_TRANSCRIPTION_DEVICE_CUDA = "cuda"
+# fork: Apple-silicon GPU through MLX/Metal (docs/fork/voice-transcription.md).
+VOICE_TRANSCRIPTION_DEVICE_METAL = "metal"
 
 
 def remote_calls_enabled(default: bool = False) -> bool:
@@ -82,7 +84,7 @@ def _normalize_voice_transcription_device(value: object) -> str | None:
         raw = str(value or "").strip().lower()
     except Exception:
         return None
-    if raw in {VOICE_TRANSCRIPTION_DEVICE_CPU, VOICE_TRANSCRIPTION_DEVICE_CUDA}:
+    if raw in {VOICE_TRANSCRIPTION_DEVICE_CPU, VOICE_TRANSCRIPTION_DEVICE_CUDA, VOICE_TRANSCRIPTION_DEVICE_METAL}:
         return raw
     return None
 

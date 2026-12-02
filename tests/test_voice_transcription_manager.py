@@ -68,7 +68,7 @@ class TestVoiceModelCatalog(unittest.TestCase):
 
         self.assertEqual([item["id"] for item in models], [
             "zipformer-small-ctc-int8", "qwen3-asr-06b-onnx-int4", "turbo",
-            "qwen3-asr-06b-hf",
+            "qwen3-asr-06b-hf", "qwen3-asr-17b-mlx-int8",
         ])
         selected = next(item for item in models if item["id"] == "turbo")
         self.assertTrue(selected["selected"])

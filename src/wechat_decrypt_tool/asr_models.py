@@ -1,4 +1,4 @@
-"""新语音模型的固定版本、资产校验和能力声明；仅提供四个受支持的模型选项。"""
+"""新语音模型的固定版本、资产校验和能力声明；fork 在上游四个选项之外加了一个 Apple GPU 模型。"""
 from __future__ import annotations
 
 import hashlib
@@ -17,6 +17,9 @@ NEW_MODEL_CATALOG = (
          quality="质量优先", description="无需独立显卡，适合注重识别质量的中文转写；建议电脑配备 16 GB 内存。"),
     dict(id="qwen3-asr-06b-hf", name="Qwen3-ASR 0.6B · GPU", size="约 1.58 GB", speed="NVIDIA GPU",
          quality="质量优先", description="适合注重识别质量的中文转写，需 NVIDIA 显卡和 Qwen GPU 运行组件；速度慢于 Turbo。"),
+    # fork：docs/fork/voice-transcription.md
+    dict(id="qwen3-asr-17b-mlx-int8", name="Qwen3-ASR 1.7B · Apple GPU", size="约 2.47 GB", speed="Apple GPU",
+         quality="质量优先", description="Apple 芯片的 Mac 用 GPU（MLX）识别，中文和中英混说最准；需安装可选依赖 voice-transcription-apple。"),
 )
 
 
@@ -60,6 +63,9 @@ def verify_model_files(path: Path, model: str, checkpoint: Callable[[], None] = 
 
 def dependency_status(model: str) -> tuple[bool, str]:
     backend = SPECS.get(model, {}).get("backend", "whisper")
+    if backend == "mlx":
+        from .asr_apple import runtime_status
+        return runtime_status()
     if backend == "qwen-hf":
         from .qwen_gpu_runtime import installed
         if installed():
