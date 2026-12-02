@@ -8,7 +8,7 @@ download), so tools read files here instead.
 `Rec/<record folder>` name cannot be derived from the message or the record
 XML (checked on real data: no field, hash or number matches), so a picture is
 returned only when the md5 of its decoded bytes equals the digest WeChat stored
-for that item (the item's own elements in the stored message, `render.stored_record_items`)
+for that item (the item's own elements in the stored message, `tools/messages.stored_forwarded_items`)
 and that kind of file: `fullmd5` for an original picture, `thumbfullmd5` for a
 picture's thumbnail or a video's cover, the sticker's `md5` (else `fullmd5`).
 Each file is checked against one digest, never "either" (`_digest_for`).

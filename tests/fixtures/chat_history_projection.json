@@ -1,0 +1,410 @@
+{
+ "fields": [
+  "datatype",
+  "sourcename",
+  "sourcetime",
+  "datafmt",
+  "duration",
+  "datasize",
+  "fullmd5",
+  "thumbfullmd5",
+  "md5",
+  "fromnewmsgid",
+  "srcMsgCreateTime",
+  "renderType",
+  "title",
+  "content"
+ ],
+ "cases": [
+  {
+   "name": "two plain items",
+   "record": "<recordinfo><title>t</title><datalist count=\"2\"><dataitem datatype=\"1\" dataid=\"a\"><sourcename>Alice</sourcename><sourcetime>2026-11-20 10:01</sourcetime><datadesc>hello there</datadesc></dataitem><dataitem datatype=\"8\"><sourcename>Bob</sourcename><sourcetime>2026-11-20 10:02</sourcetime><datatitle>b.txt</datatitle><datafmt>txt</datafmt><datasize>36</datasize><fullmd5>0123456789abcdef0123456789abcdef</fullmd5></dataitem></datalist></recordinfo>",
+   "count": 2,
+   "items": [
+    {
+     "datatype": "1",
+     "sourcename": "Alice",
+     "sourcetime": "2026-11-20 10:01",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "text",
+     "title": "",
+     "content": "hello there"
+    },
+    {
+     "datatype": "8",
+     "sourcename": "Bob",
+     "sourcetime": "2026-11-20 10:02",
+     "datafmt": "txt",
+     "duration": "",
+     "datasize": "36",
+     "fullmd5": "0123456789abcdef0123456789abcdef",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "image",
+     "title": "",
+     "content": "b.txt"
+    }
+   ]
+  },
+  {
+   "name": "nested record checksum fallback",
+   "record": "<recordinfo><datalist><dataitem datatype=\"8\"><sourcename>A</sourcename><datatitle>a.txt</datatitle><recordxml><recordinfo><datalist><dataitem datatype=\"8\"><datatitle>b.txt</datatitle><fullmd5>0123456789abcdef0123456789abcdef</fullmd5><sourcetime>nested time</sourcetime></dataitem></datalist></recordinfo></recordxml></dataitem></datalist></recordinfo>",
+   "count": 1,
+   "items": [
+    {
+     "datatype": "8",
+     "sourcename": "A",
+     "sourcetime": "nested time",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "0123456789abcdef0123456789abcdef",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "image",
+     "title": "",
+     "content": "a.txt"
+    }
+   ]
+  },
+  {
+   "name": "cdata, entities and bare ampersands",
+   "record": "<recordinfo><datalist><dataitem datatype=\"1\"><sourcename>A&B\u0001C</sourcename><datadesc>see https://x.test/?a=1&b=2 &nbsp;ok&#x20;&amp;&lt;tag&gt; <![CDATA[raw & <kept>]]></datadesc></dataitem></datalist></recordinfo>",
+   "count": 1,
+   "items": [
+    {
+     "datatype": "1",
+     "sourcename": "A&BC",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "text",
+     "title": "",
+     "content": "see https://x.test/?a=1&b=2 &nbsp;ok &<tag> raw &amp; <kept>"
+    }
+   ],
+   "happy_dom_differs": "happy-dom's XML parser rejects this CDATA section; Chromium (the app) parses it as expected"
+  },
+  {
+   "name": "nested text content",
+   "record": "<recordinfo><datalist><dataitem datatype=\"1\"><datadesc>a<b>c</b>d</datadesc></dataitem></datalist></recordinfo>",
+   "count": 1,
+   "items": [
+    {
+     "datatype": "1",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "text",
+     "title": "",
+     "content": "acd"
+    }
+   ]
+  },
+  {
+   "name": "datatype as a child element",
+   "record": "<recordinfo><datalist><dataitem><datatype>2</datatype><fullmd5>0123456789abcdef0123456789abcdef</fullmd5><thumbfullmd5>fedcba9876543210fedcba9876543210</thumbfullmd5></dataitem></datalist></recordinfo>",
+   "count": 1,
+   "items": [
+    {
+     "datatype": "2",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "0123456789abcdef0123456789abcdef",
+     "thumbfullmd5": "fedcba9876543210fedcba9876543210",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "image",
+     "title": "",
+     "content": "[图片]"
+    }
+   ]
+  },
+  {
+   "name": "sticker with emoticonmd5",
+   "record": "<recordinfo><datalist><dataitem datatype=\"47\"><emoticonmd5>fedcba9876543210fedcba9876543210</emoticonmd5></dataitem></datalist></recordinfo>",
+   "count": 1,
+   "items": [
+    {
+     "datatype": "47",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "fedcba9876543210fedcba9876543210",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "emoji",
+     "title": "",
+     "content": "[表情]"
+    }
+   ]
+  },
+  {
+   "name": "link with equal title and desc",
+   "record": "<recordinfo><datalist><dataitem datatype=\"5\"><datatitle>Title</datatitle><datadesc>Title</datadesc><link> https://x.test/p ath </link></dataitem></datalist></recordinfo>",
+   "count": 1,
+   "items": [
+    {
+     "datatype": "5",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "link",
+     "title": "Title",
+     "content": ""
+    }
+   ]
+  },
+  {
+   "name": "nested chat history item",
+   "record": "<recordinfo><datalist><dataitem datatype=\"17\"><datatitle>Group chat</datatitle><datadesc>A: hi\nB: yo</datadesc></dataitem></datalist></recordinfo>",
+   "count": 1,
+   "items": [
+    {
+     "datatype": "17",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "chatHistory",
+     "title": "Group chat",
+     "content": "A: hi\nB: yo"
+    }
+   ]
+  },
+  {
+   "name": "items directly under the root",
+   "record": "<recordinfo><dataitem datatype=\"1\"><datadesc>no list</datadesc></dataitem><dataitem datatype=\"4\"><duration>42</duration></dataitem></recordinfo>",
+   "count": 2,
+   "items": [
+    {
+     "datatype": "1",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "text",
+     "title": "",
+     "content": "no list"
+    },
+    {
+     "datatype": "4",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "42",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "video",
+     "title": "",
+     "content": "[视频]"
+    }
+   ]
+  },
+  {
+   "name": "case-variant dataitem tag",
+   "record": "<recordinfo><datalist><DataItem datatype=\"1\"><datadesc>upper</datadesc></DataItem><dataitem datatype=\"1\"><DataDesc>not this</DataDesc><datadesc>lower</datadesc></dataitem></datalist></recordinfo>",
+   "count": 2,
+   "items": [
+    {
+     "datatype": "1",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "text",
+     "title": "",
+     "content": "upper"
+    },
+    {
+     "datatype": "1",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "text",
+     "title": "",
+     "content": "lower"
+    }
+   ],
+   "happy_dom_differs": "happy-dom's getElementsByTagName ignores case in XML documents; Chromium (the app) does not"
+  },
+  {
+   "name": "recorditem root",
+   "record": "<recorditem><datalist><dataitem datatype=\"1\"><datadesc>under recorditem</datadesc></dataitem></datalist></recorditem>",
+   "count": 1,
+   "items": [
+    {
+     "datatype": "1",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "text",
+     "title": "",
+     "content": "under recorditem"
+    }
+   ]
+  },
+  {
+   "name": "unicode whitespace trimmed",
+   "record": "<recordinfo><datalist><dataitem datatype=\"1\"><sourcename> Bob﻿　</sourcename><datadesc> x </datadesc></dataitem></datalist></recordinfo>",
+   "count": 1,
+   "items": [
+    {
+     "datatype": "1",
+     "sourcename": "Bob",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "text",
+     "title": "",
+     "content": "x"
+    }
+   ]
+  },
+  {
+   "name": "video by format",
+   "record": "<recordinfo><datalist><dataitem datatype=\"0\"><datafmt>.MP4</datafmt><thumbfullmd5>fedcba9876543210fedcba9876543210</thumbfullmd5></dataitem><dataitem datatype=\"0\"><fullmd5>0123456789abcdef0123456789abcdef</fullmd5></dataitem></datalist></recordinfo>",
+   "count": 2,
+   "items": [
+    {
+     "datatype": "0",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": ".MP4",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "fedcba9876543210fedcba9876543210",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "video",
+     "title": "",
+     "content": "[消息 0]"
+    },
+    {
+     "datatype": "0",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "0123456789abcdef0123456789abcdef",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "image",
+     "title": "",
+     "content": "[消息 0]"
+    }
+   ]
+  },
+  {
+   "name": "two sibling lists",
+   "record": "<recordinfo><datalist><dataitem datatype=\"1\"><datadesc>first list</datadesc></dataitem></datalist><datalist><dataitem datatype=\"8\"><datatitle>hidden.txt</datatitle><fullmd5>0123456789abcdef0123456789abcdef</fullmd5></dataitem></datalist></recordinfo>",
+   "backend_refuses": true,
+   "count": 1,
+   "items": [
+    {
+     "datatype": "1",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "text",
+     "title": "",
+     "content": "first list"
+    }
+   ]
+  }
+ ],
+ "note": "Expected values are the chat window's (frontend/lib/chat/chat-history.js parseChatHistoryRecord). Checked in headless Chromium 158 on 2026-12-03: all cases equal. Run by tests/test_agent_seventh_review.py (backend projection) and frontend/tests/chat-history-projection.test.js (happy-dom; cases marked happy_dom_differs are skipped there)."
+}

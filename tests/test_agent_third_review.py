@@ -129,8 +129,13 @@ def test_checksum_injected_into_item_1_is_not_item_1s(secret_on_disk, variant):
     api.history["recordItem"] = _record(INJECTED_ITEM1[variant])
     first = _read(api, 1)
     assert first.is_error and "belongs to item #2" not in first.text, (variant, first.text[:200])
-    second = _read(api, 2)  # item #2's own checksum still reads its file
-    assert not second.is_error and "belongs to item #2 only" in second.text, (variant, second.text[:200])
+    second = _read(api, 2)
+    if variant == "nested record":
+        # The chat window takes item #1's checksum from the nested record (no direct field: first descendant),
+        # so it does not list what the stored record says: the whole record is refused (seventh review).
+        assert second.is_error and "cannot be confirmed" in second.text, (variant, second.text[:200])
+    else:  # item #2's own checksum still reads its file
+        assert not second.is_error and "belongs to item #2 only" in second.text, (variant, second.text[:200])
 
 
 def test_checksum_injected_into_a_picture_items_description_is_not_used(wechat, monkeypatch):  # noqa: F811
@@ -166,19 +171,23 @@ def test_a_record_that_does_not_parse_is_refused_not_regex_searched(secret_on_di
     assert result.is_error and "belongs to item #2" not in result.text
     message = asyncio.run(call_tool("wechat_get_message", {"ref": message_ref(GROUP, api.history["id"])},
                                     ToolContext(api=api, caller="mcp")))
-    assert "#1 " not in message.text  # no items listed from a payload that did not parse
+    # Listed only as the chat window lists them, and never as openable.
+    assert "#1 " not in message.text or "cannot be confirmed" in message.text
 
 
 def test_items_and_fields_come_from_the_top_level_items_only():
-    from wechat_decrypt_tool.agent_api.render import record_items_full
+    from wechat_decrypt_tool.agent_api.render import RecordError, parse_record_document, record_items_full
 
-    items = record_items_full(_record(INJECTED_ITEM1["nested record"]))
-    assert [i["title"] for i in items] == ["a.txt", "b.txt"]  # the nested item is not counted as #2
-    assert items[0]["fullmd5"] == "" and items[1]["fullmd5"] == SECRET_MD5
-    # The payload as WeChat may store it: the whole record escaped as text (one level, `&` first).
-    escaped = record_items_full(html.escape(_record(INJECTED_ITEM1["escaped description"]), quote=False))
-    assert [i["title"] for i in escaped] == ["a.txt", "b.txt"] and escaped[0]["fullmd5"] == ""
-    assert "<fullmd5>" in escaped[0]["text"]  # the description keeps its text
+    # Binding (strict, stored): top-level items only, direct fields only.
+    _count, strict = parse_record_document(_record(INJECTED_ITEM1["nested record"]))
+    assert [i["title"] for i in strict] == ["a.txt", "b.txt"] and strict[0]["fullmd5"] == ""
+    # Display (the chat window): the same two items, but item #1's checksum is the nested record's
+    # (no direct field: the window takes the first descendant), so the two disagree and binding refuses.
+    shown = record_items_full(_record(INJECTED_ITEM1["nested record"]))
+    assert [i["title"] for i in shown] == ["a.txt", "b.txt"] and shown[0]["fullmd5"] == SECRET_MD5
+    # The record escaped as text is not XML to the chat window: nothing is listed.
+    with pytest.raises(RecordError):
+        record_items_full(html.escape(_record(INJECTED_ITEM1["escaped description"]), quote=False))
 
 
 def test_submission_failure_gives_the_slot_back_once(monkeypatch):
@@ -388,11 +397,17 @@ def test_mcp_scrub_keeps_empty_lists_nulls_and_long_strings():
                                        "nested": [{"keep": {}, "localEdit": {"at": 1}}]}
 
 
-def test_text_level_repairs_make_real_world_records_parse_without_creating_fields():
-    """What real payloads contain (URLs with bare `&`, repeated XML declarations, `a < b`, control characters,
-    HTML entities) is repaired as text only; the repairs never produce an element."""
+def test_display_follows_the_chat_windows_normalisation_only():
+    """The display projection repairs only what chat-history.js repairs (bare `&`, control characters,
+    `&#x20;`); a repeated XML declaration or a raw `a < b` is a parse error there, so nothing is listed."""
 
-    from wechat_decrypt_tool.agent_api.render import record_items_full
+    from wechat_decrypt_tool.agent_api.render import RecordError, record_items_full
+
+    ok = ('<recordinfo><datalist><dataitem datatype="1"><sourcename>A&B\x01</sourcename>'
+          '<datadesc>see https://x.test/?a=1&b=2 &nbsp;ok&#x20;<![CDATA[raw & <kept>]]></datadesc></dataitem></datalist></recordinfo>')
+    item = record_items_full(ok)[0]
+    # chat-history.js escapes a bare `&` everywhere, CDATA included, so the window shows "&amp;" there.
+    assert item["sender"] == "A&B" and "?a=1&b=2" in item["desc"] and "&nbsp;ok raw &amp; <kept>" in item["desc"]
 
     payload = (
         '<recordinfo><datalist count="2">'
@@ -402,7 +417,5 @@ def test_text_level_repairs_make_real_world_records_parse_without_creating_field
         f'<fullmd5>{SECRET_MD5}</fullmd5></dataitem></datalist></recordinfo></recordxml></dataitem>'
         + ITEM2 + '</datalist></recordinfo>'
     )
-    items = record_items_full(payload)
-    assert len(items) == 2 and items[0]["fullmd5"] == "" and items[1]["fullmd5"] == SECRET_MD5
-    assert items[0]["sender"] == "A&B" and "?a=1&b=2" in items[0]["text"] and "1 < 2" in items[0]["text"]
-    assert " ok" in items[0]["text"] and "raw & <kept>" in items[0]["text"] and f"<fullmd5>{SECRET_MD5}" in items[0]["text"]
+    with pytest.raises(RecordError):
+        record_items_full(payload)

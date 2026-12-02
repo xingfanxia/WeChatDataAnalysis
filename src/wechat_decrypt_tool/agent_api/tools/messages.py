@@ -19,9 +19,9 @@ from ..render import (
     message_line,
     one_line,
     RecordError,
-    parse_record,
-    record_items_full,
-    stored_record_items,
+    parse_record_document,
+    project_displayed_record,
+    record_from_message,
     render_content,
     render_messages,
 )
@@ -540,23 +540,27 @@ async def get_message(context: ToolContext, arguments: dict[str, Any]) -> ToolRe
     elif render_type == "file":
         lines.append("Read the file's text with wechat_read_file (text, PDF, Word, Excel and PowerPoint files).")
     records: list[dict[str, str]] = []
+    total = 0
     confirmed = False
     if render_type == "chatHistory":
         # Numbers come from the stored record (the binding path) whenever it can be read; the app's parsed
         # text is only a fallback for showing the items, and then none of them can be opened.
+        # What is shown is always what the chat window lists (`project_displayed_record`); numbers and
+        # files come from the stored record, which must agree with it in every value shown.
         try:
-            records = await stored_forwarded_items(context, username, str(m.get("id") or message_id), account,
-                                                   str(m.get("recordItem") or ""))
+            total, _stored, records = await stored_forwarded_items(context, username, str(m.get("id") or message_id),
+                                                                   account, str(m.get("recordItem") or ""))
             confirmed = True
         except ToolError as stored_error:
             try:
-                records = record_items_full(str(m.get("recordItem") or ""))
+                total, records = project_displayed_record(str(m.get("recordItem") or ""), MAX_FORWARDED_ITEMS)
             except RecordError as exc:
                 lines.append(f"Forwarded messages: not shown ({exc}).")
             if records:
-                lines.append(f"{stored_error} items are shown from the app's text only and cannot be opened.")
+                lines.append(f"{stored_error} Items are listed as the app shows them and cannot be opened.")
     if records:
-        lines.append(f"Forwarded messages ({len(records)}):")
+        more = f", the first {len(records)} listed" if total > len(records) else ""
+        lines.append(f"Forwarded messages ({total}{more}):")
         media = False
         for number, r in enumerate(records, start=1):
             mark = "" if confirmed or r["kind"] not in {"image", "video", "sticker", "file"} else " (cannot be confirmed)"
@@ -685,23 +689,34 @@ def _bounded_zstd_status(data: bytes) -> tuple[bytes, str]:
 RECORD_UNCONFIRMED = "The forwarded items' pictures and files cannot be confirmed:"
 DISPLAY_MISMATCH = "the record the app displays and the stored record cannot be confirmed to be the same."
 # Fields compared between the displayed record and the stored one, item by item (with the item count).
-_COMPARED_FIELDS = ("dataType", "kind", "title", "size", "fullmd5", "thumbfullmd5", "md5")
+# Compared between the stored record and what the chat window lists, item by item (with the item count):
+# for every item its type and the text the window shows for it (sender, time, name, description); for items
+# that can be opened also their format, size, length and checksums. (A nested history's format and size are
+# a nested item's in the window's data and not shown; they are not compared, and what is returned is the
+# window's value.)
+_COMPARED_FIELDS = ("dataType", "kind", "sender", "time", "title", "desc")
+_COMPARED_OPENABLE = ("format", "size", "duration", "fullmd5", "thumbfullmd5", "md5")
+_OPENABLE_KINDS = {"image", "video", "sticker", "file"}
+MAX_FORWARDED_ITEMS = 200  # items read from a forwarded history; only these can be listed and opened
 
 
 async def stored_forwarded_items(context: ToolContext, username: str, message_id: str, account: Optional[str],
-                                 displayed_record: str) -> list[dict[str, str]]:
+                                 displayed_record: str) -> tuple[int, list[dict[str, str]], list[dict[str, str]]]:
     """Items of a forwarded chat history read from the stored message row itself (binding path).
 
     Which file or picture an item is, and the checksum it must match, come only from the strict parse of the
-    stored row (`render.stored_record_items`):
+    stored row (`render.record_from_message`, `render.parse_record_document`):
     1. Each of the row's two columns (`compress_content`, `message_content`) is size-checked as /raw serialized
        it, then decoded with bounds only (`_column_state`: streamed zstd and strict UTF-8, at most
        `RAW_XML_MAX_BYTES`) and parsed strictly. A column over a bound refuses the row (which copy the app
        shows cannot be told within the bounds). Two records with different items refuse it; none refuses it.
     2. The record the app displays for this message (`displayed_record`, the `recordItem` the /around route
-       rendered) is read with the display parser and must match the stored record item by item
-       (`_same_record`): the count, and each item's type, name, size and checksums. Otherwise refused.
-    The displayed record is only compared, never used to choose a file. ToolError when refused.
+       rendered) is projected the way the chat window lists it (`render.project_displayed_record`) and must
+       match the stored record (`_same_record`): the same number of items, and for each of the first
+       MAX_FORWARDED_ITEMS every value the tools return (`_COMPARED_FIELDS`), plus the checksums of items
+       that can be opened. Otherwise refused.
+    Returns (item count, stored items, listed items): the stored items choose files and checksums; the listed
+    items are what is shown (equal in every compared value). ToolError when refused.
     """
 
     if not _RAW_MESSAGE_ID_RE.match(str(message_id or "")):
@@ -721,22 +736,27 @@ async def stored_forwarded_items(context: ToolContext, username: str, message_id
         raise ToolError(f"{RECORD_UNCONFIRMED} {reasons[-1] if reasons else 'the stored message cannot be read.'}")
     if len(records) == 2 and records[0] != records[1]:
         raise ToolError(f"{RECORD_UNCONFIRMED} the message is stored twice with different contents.")
-    items = records[0]
-    if not _same_record(items, displayed_record):
-        raise ToolError(f"{RECORD_UNCONFIRMED} {DISPLAY_MISMATCH}")
-    return items
-
-
-def _same_record(items: list[dict[str, str]], displayed_record: str) -> bool:
-    """Whether the record the app displays has the same items as the stored one (display parser, compare only)."""
-
+    count, items = records[0]
     try:
-        count, shown = parse_record(str(displayed_record or ""))
-    except RecordError:
+        shown_count, shown = project_displayed_record(str(displayed_record or ""), MAX_FORWARDED_ITEMS)
+    except RecordError as exc:
+        raise ToolError(f"{RECORD_UNCONFIRMED} {DISPLAY_MISMATCH} ({exc})") from exc
+    if not _same_record(count, items, shown_count, shown):
+        raise ToolError(f"{RECORD_UNCONFIRMED} {DISPLAY_MISMATCH}")
+    return count, items, shown
+
+
+def _same_record(count: int, items: list[dict[str, str]], shown_count: int, shown: list[dict[str, str]]) -> bool:
+    """Same number of items, and the first MAX_FORWARDED_ITEMS equal in every compared value."""
+
+    if count != shown_count or len(items) != len(shown):
         return False
-    if count != len(items) or len(shown) != len(items):
-        return False
-    return all(a.get(f, "") == b.get(f, "") for a, b in zip(items, shown) for f in _COMPARED_FIELDS)
+    for a, b in zip(items, shown):
+        if any(a.get(f, "") != b.get(f, "") for f in _COMPARED_FIELDS):
+            return False
+        if a.get("kind") in _OPENABLE_KINDS and any(a.get(f, "") != b.get(f, "") for f in _COMPARED_OPENABLE):
+            return False
+    return True
 
 
 def _column_state(value: Any) -> tuple[str, Any]:
@@ -776,7 +796,7 @@ def _column_state(value: Any) -> tuple[str, Any]:
     except UnicodeDecodeError:
         return "not_a_record", "the stored message is not UTF-8 text."
     try:
-        return "record", stored_record_items(xml)
+        return "record", parse_record_document(record_from_message(xml), MAX_FORWARDED_ITEMS)
     except RecordError as exc:
         return "not_a_record", str(exc)
 

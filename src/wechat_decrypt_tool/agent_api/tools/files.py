@@ -21,7 +21,8 @@ from ..registry import ToolContext, ToolError, ToolImage, ToolResult, account_wi
 from ..render import human_size, one_line
 from ..resolve import account_arg
 from ._util import ACCOUNT_PROP, int_arg
-from .media import DEFAULT_MAX_DIMENSION, MAX_DIMENSION, _load_message, fit_image, forwarded_items, read_picture
+from .media import (DEFAULT_MAX_DIMENSION, MAX_DIMENSION, _load_message, fit_image, forwarded_item_number, forwarded_items,
+                    read_picture)
 
 DEFAULT_MAX_CHARS = 15_000
 MAX_CHARS_PER_CALL = 50_000
@@ -146,7 +147,7 @@ async def read_file(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
     username, message_id, m = await _load_message(context, arguments.get("ref"), account)
     ref = message_ref(username, message_id)
     render_type = str(m.get("renderType") or "")
-    item_number = int_arg(arguments, "item", 0, 0, 200)
+    item_number = forwarded_item_number(arguments)
     if item_number:
         if render_type != "chatHistory":
             raise ToolError("`item` is only for forwarded chat-history messages.")

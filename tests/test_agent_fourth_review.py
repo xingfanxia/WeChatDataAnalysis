@@ -180,12 +180,13 @@ def test_markup_like_text_in_the_stored_row_never_becomes_item_1s_checksum(world
     first = world.call("wechat_read_file", {"ref": ref, "item": 1})
     assert first.is_error and "belongs to item #2" not in first.text, (variant, compressed, first.text[:300])
     second = world.call("wechat_read_file", {"ref": ref, "item": 2})
-    if compressed and variant != "nested record":
-        # The app's decoder turns the text into fields, so the record it displays differs from the stored one:
-        # the whole row is refused (sixth review), never attributed to the other record.
-        assert second.is_error and "cannot be confirmed to be the same" in second.text, (variant, second.text[:300])
-    else:  # the app displays the stored record: item #2's own direct checksum still reads
+    if variant == "escaped literal tags" and not compressed:
+        # The chat window lists exactly the stored record: item #2's own direct checksum still reads.
         assert not second.is_error and "belongs to item #2 only" in second.text, (variant, compressed, second.text[:300])
+    else:
+        # The window lists something else (the app's decoder turned text into fields, the record was kept as
+        # escaped text it cannot display, or item #1 takes a nested checksum): the whole row is refused.
+        assert second.is_error and "cannot be confirmed" in second.text, (variant, compressed, second.text[:300])
 
 
 @pytest.mark.parametrize("compressed", [False, True], ids=["plain row", "zstd row"])
@@ -230,27 +231,16 @@ def test_a_stored_row_that_is_not_exactly_a_record_is_refused(world, stored):
     assert result.is_error and "belongs to item #2" not in result.text
 
 
-def test_stored_record_parsing_is_linear_on_unterminated_sections():
-    from wechat_decrypt_tool.agent_api.render import RecordError, _repair_for_display, parse_record, stored_record_items
+def test_record_parsing_is_linear_on_unterminated_sections():
+    from wechat_decrypt_tool.agent_api.render import RecordError, project_displayed_record, stored_record_items
 
-    hostile = "<![CDATA[" * 200_000  # 1.8 MB of unterminated sections
     started = time.monotonic()
-    _repair_for_display(hostile)
-    _repair_for_display("<a " + "x" * 2_000_000)  # an unterminated tag
-    for bad in (hostile, "<!--" * 400_000, "<?pi " * 300_000):
+    for bad in ("<![CDATA[" * 200_000, "<!--" * 400_000, "<?pi " * 300_000, "<a " + "x" * 2_000_000, "&#" * 1_000_000):
         with pytest.raises(RecordError):
-            parse_record(bad)
+            project_displayed_record(bad)
         with pytest.raises(RecordError):
             stored_record_items(history_message(bad, escaped=True))
     assert time.monotonic() - started < 5
-
-
-def test_display_repairs_touch_character_data_only():
-    from wechat_decrypt_tool.agent_api.render import _repair_for_display
-
-    text = '<a href="x?y=1&z=2>3">t &nbsp; 1 < 2 &amp; <![CDATA[keep & <this>]]><!-- & --><?xml version="1.0"?>end</a>'
-    assert _repair_for_display(text) == (
-        '<a href="x?y=1&z=2>3">t &#160; 1 &lt; 2 &amp; <![CDATA[keep & <this>]]><!-- & -->end</a>')
 
 
 # --------------------------------------------------------------------------- 2. ordinary attachments, restricted scope (first run on f60d599)

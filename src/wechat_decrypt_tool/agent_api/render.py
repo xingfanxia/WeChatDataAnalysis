@@ -9,7 +9,6 @@ duration, voice transcript, what a quote replies to, ...).
 from __future__ import annotations
 
 import html
-import html.entities
 import re
 from typing import Any, Iterable, Optional
 
@@ -110,112 +109,227 @@ class RecordError(ValueError):
 RECORD_XML_MAX_CHARS = 4 * 1024 * 1024
 RECORD_MAX_DEPTH = 64
 RECORD_MAX_ELEMENTS = 200_000
-# Fields read from an item: only from the item's own child elements, by these (lower-cased) names.
+# Fields read from an item: only from the item's own child elements, by these exact (case-sensitive) names,
+# the names the chat window reads (frontend/lib/chat/chat-history.js).
 _RECORD_FIELDS = {"sourcename", "sourcetime", "datadesc", "datatitle", "datafmt", "datasize", "duration",
-                  "fullmd5", "thumbfullmd5", "md5", "fromnewmsgid", "srcmsgcreatetime"}
+                  "fullmd5", "thumbfullmd5", "md5", "emoticonmd5", "emojiMd5", "fromnewmsgid", "srcMsgCreateTime"}
 # Fields that bind an item to a file: given twice in one item, they are ambiguous and left empty.
-_RECORD_BINDING_FIELDS = {"fullmd5", "thumbfullmd5", "md5", "datatitle", "datasize"}
+_RECORD_BINDING_FIELDS = {"fullmd5", "thumbfullmd5", "md5", "emoticonmd5", "emojiMd5", "emojiitem.md5", "datatitle", "datasize"}
 
 
-_XML_NAME_START = re.compile(r"[A-Za-z_:]")
-_BAD_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
-_BARE_AMP_RE = re.compile(r"&(?!#[0-9]{1,7};|#x[0-9A-Fa-f]{1,6};|[A-Za-z][A-Za-z0-9]{0,31};)")
-_NAMED_ENTITY_RE = re.compile(r"&([A-Za-z][A-Za-z0-9]{0,31});")
+# --------------------------------------------------------------------------- what the chat window lists
+#
+# A Python projection of frontend/lib/chat/chat-history.js `parseChatHistoryRecord` (the chat window's
+# forwarded-history list), step for step: the same input normalisation, the same choice of list, the same
+# item children, the same field lookups (a direct child first, else the first descendant of that name;
+# its whole text content, trimmed like JavaScript's String.trim). Used to show items and to check that what
+# the app lists is what the stored record says; never to choose a file. tests/fixtures/chat_history_projection.json
+# runs through both this and the JavaScript parser (tests/test_agent_seventh_review.py,
+# frontend/tests/chat-history-projection.test.js).
+
+_JS_WHITESPACE = ("\t\n\x0b\x0c\r              "
+                  "    　﻿")
+_FRONTEND_CONTROL_RE = re.compile(r"[\u0000-\u0008\u000B\u000C\u000E-\u001F]")
+_FRONTEND_AMP_RE = re.compile(r"&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[\da-fA-F]+;)")
 
 
-def _named_entity(match: re.Match[str]) -> str:
-    name = match.group(1)
-    if name in {"lt", "gt", "amp", "quot", "apos"}:
-        return match.group(0)
-    char = html.entities.html5.get(name + ";")
-    return "".join(f"&#{ord(c)};" for c in char) if char else f"&amp;{name};"
+def _js_trim(value: str) -> str:
+    return str(value or "").strip(_JS_WHITESPACE)
 
 
-def _repair_character_data(chunk: str) -> str:
-    chunk = _BAD_CONTROL_RE.sub(" ", chunk)
-    chunk = _BARE_AMP_RE.sub("&amp;", chunk)
-    return _NAMED_ENTITY_RE.sub(_named_entity, chunk)
+class _Node:
+    __slots__ = ("name", "attrs", "children", "parent")
+
+    def __init__(self, name: str, attrs: dict[str, str], parent: Optional["_Node"]):
+        self.name, self.attrs, self.children, self.parent = name, attrs, [], parent
 
 
-def _repair_for_display(text: str) -> str:
-    """One left-to-right pass that repairs character data only (display path, never used to bind a file).
-
-    Markup is copied as it is: tags (up to their `>`, quotes respected), comments, CDATA sections and
-    processing instructions; an XML declaration found where markup may start is dropped (nested records
-    repeat it). Between markup: control characters XML forbids become spaces, an `&` that starts no reference
-    becomes `&amp;`, an HTML named entity becomes its numeric reference, and a `<` that cannot start markup
-    (not followed by a name character, `/`, `!` or `?`) becomes `&lt;`. An unterminated construct ends the
-    pass (the rest is copied and the parse then fails). Every search starts where the last one ended.
-    """
-
-    out: list[str] = []
-    i, n = 0, len(text)
-    while i < n:
-        j = text.find("<", i)
-        out.append(_repair_character_data(text[i:j if j >= 0 else n]))
-        if j < 0:
-            break
-        rest = text[j + 1:j + 2]
-        if text.startswith("<![CDATA[", j):
-            close = text.find("]]>", j + 9)
-            end = close + 3
-        elif text.startswith("<!--", j):
-            close = text.find("-->", j + 4)
-            end = close + 3
-        elif rest == "?":
-            close = text.find("?>", j + 2)
-            end = close + 2
-            if close >= 0 and re.match(r"<\?xml[\s?]", text[j:j + 6], re.IGNORECASE):
-                i = end  # an XML declaration: dropped
-                continue
-        elif rest == "/" or rest == "!" or (rest and _XML_NAME_START.match(rest)):
-            close, quote, k = -1, "", j + 1
-            while k < n:  # the tag runs to the first `>` outside a quoted attribute value
-                ch = text[k]
-                if quote:
-                    if ch == quote:
-                        quote = ""
-                elif ch in "\"'":
-                    quote = ch
-                elif ch == ">":
-                    close = k
-                    break
-                k += 1
-            end = close + 1
-        else:
-            out.append("&lt;")
-            i = j + 1
-            continue
-        if close < 0:
-            out.append(text[j:])
-            break
-        out.append(text[j:end])
-        i = end
-    return "".join(out)
-
-
-def _record_document(record_xml: str) -> bytes:
-    """Display path: the payload the app parsed, as XML bytes (one level of escaping undone; text repairs)."""
+def _dom(text: str) -> _Node:
+    """A small element tree (text kept as str children) parsed by expat with DTDs refused and caps."""
 
     from .file_text import Refused, parse_xml
 
-    text = str(record_xml or "").strip()
-    if len(text) > RECORD_XML_MAX_CHARS:
+    top = _Node("", {}, None)
+    stack = [top]
+    count = {"elements": 0}
+
+    def start(name: str, attrs: dict[str, str]) -> None:
+        count["elements"] += 1
+        if count["elements"] > RECORD_MAX_ELEMENTS or len(stack) > RECORD_MAX_DEPTH:
+            raise RecordError("The forwarded chat history is too large or too deeply nested to read.")
+        node = _Node(name, attrs, stack[-1])
+        stack[-1].children.append(node)
+        stack.append(node)
+
+    def end(_name: str) -> None:
+        stack.pop()
+
+    def chars(data: str) -> None:
+        stack[-1].children.append(data)
+
+    try:
+        parse_xml(text.encode("utf-8"), start=start, end=end, chars=chars, encoding="UTF-8")
+    except Refused as exc:
+        raise RecordError("The app cannot display this forwarded chat history (not well-formed XML).") from exc
+    roots = [c for c in top.children if isinstance(c, _Node)]
+    if len(roots) != 1:
+        raise RecordError("The app cannot display this forwarded chat history.")
+    return roots[0]
+
+
+def _elements(node: _Node):
+    """Descendant elements of `node` in document order (not `node` itself)."""
+
+    stack = [c for c in reversed(node.children) if isinstance(c, _Node)]
+    while stack:
+        el = stack.pop()
+        yield el
+        stack.extend(c for c in reversed(el.children) if isinstance(c, _Node))
+
+
+def _text_content(node: _Node) -> str:
+    parts: list[str] = []
+    stack: list[Any] = list(reversed(node.children))
+    while stack:
+        c = stack.pop()
+        if isinstance(c, str):
+            parts.append(c)
+        else:
+            stack.extend(reversed(c.children))
+    return "".join(parts)
+
+
+def _get_text(node: _Node, tag: str) -> str:
+    """chat-history.js getText: the direct child named `tag` if any, else the first such descendant."""
+
+    first = None
+    for el in _elements(node):
+        if el.name == tag:
+            if el.parent is node:
+                return _js_trim(_text_content(el))
+            if first is None:
+                first = el
+    return _js_trim(_text_content(first)) if first is not None else ""
+
+
+def _closest_by_tag(node: Optional[_Node], tag: str) -> Optional[_Node]:
+    while node is not None:
+        if node.name.lower() == tag:
+            return node
+        node = node.parent
+    return None
+
+
+_IMAGE_FMTS = {"jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif"}
+_AUDIO_FMTS = {"silk", "amr", "aud", "mp3", "wav", "m4a", "aac", "ogg", "opus"}
+_VIDEO_FMTS = {"mp4", "mov", "m4v", "avi", "mkv", "webm"}
+_MD5_LIKE_RE = re.compile(r"[0-9a-fA-F]{32}")
+
+
+def _window_item(node: _Node) -> dict[str, str]:
+    """One item as parseChatHistoryRecord builds it (the fields it reads, its renderType, title and content)."""
+
+    def text(tag: str) -> str:
+        return _get_text(node, tag)
+
+    datatype = _js_trim(node.attrs.get("datatype") or text("datatype"))
+    datatitle, datadesc, datafmt = text("datatitle"), text("datadesc"), text("datafmt")
+    fullmd5 = text("fullmd5")
+    md5 = text("md5") or text("emoticonmd5") or text("emojiMd5")
+    link = re.sub(r"\s+", "", text("link") or text("dataurl") or text("url"))
+    content = datatitle or datadesc
+    if not content:
+        content = ("[视频]" if datatype == "4" else "[图片]" if datatype in {"2", "3"} else "[表情]" if datatype in {"47", "37"}
+                   else f"[消息 {datatype}]" if datatype else "[消息]")
+    fmt = _js_trim(datafmt).lower()
+    fmt = fmt[1:] if fmt.startswith(".") else fmt
+    if datatype == "17":
+        render = "chatHistory"
+    elif datatype == "5" or link:
+        render = "link"
+    elif datatype == "4" or fmt in _VIDEO_FMTS:
+        render = "video"
+    elif datatype == "3" or fmt in _AUDIO_FMTS:
+        render = "voice"
+    elif datatype in {"47", "37"}:
+        render = "emoji"
+    elif datatype in {"2", "3"} or fmt in _IMAGE_FMTS or (datatype != "1" and _MD5_LIKE_RE.fullmatch(fullmd5)):
+        render = "image"
+    elif _MD5_LIKE_RE.fullmatch(md5) and "表情" in content:
+        render = "emoji"
+    else:
+        render = "text"
+    title = ""
+    if render == "chatHistory":
+        title, content = datatitle or content or "聊天记录", datadesc or ""
+    elif render == "link":
+        title = datatitle or content or ""
+        clean_desc = _js_trim(re.sub("[\u3164\u2800]", "", datadesc))
+        clean_title = _js_trim(re.sub("[\u3164\u2800]", "", title))
+        content = "" if not clean_desc or (clean_title and clean_desc == clean_title) else _js_trim(datadesc)
+    return {
+        "datatype": datatype, "sourcename": text("sourcename"), "sourcetime": text("sourcetime"), "datafmt": datafmt,
+        "duration": text("duration"), "datasize": text("datasize"), "fullmd5": fullmd5, "thumbfullmd5": text("thumbfullmd5"),
+        "md5": md5, "fromnewmsgid": text("fromnewmsgid"), "srcMsgCreateTime": text("srcMsgCreateTime"),
+        "renderType": render, "title": title, "content": content,
+        # read by the window but not in its output object; kept for the comparison with the stored record
+        "datatitle": datatitle, "datadesc": datadesc,
+    }
+
+
+def window_items(record_xml: str, limit: int = 200) -> tuple[int, list[dict[str, str]]]:
+    """(number of listed items, the first `limit`) exactly as the chat window lists a forwarded history.
+
+    Follows parseChatHistoryRecord: trimmed input; `&#x20;` -> space; control characters removed; an `&`
+    that starts none of `&amp; &lt; &gt; &quot; &apos; &#N; &#xN;` becomes `&amp;` (inside CDATA too);
+    parsed as XML (a parse error lists nothing: RecordError here). The list is the first `<datalist>` in
+    document order (one whose nearest `recorditem` ancestor is the root, if the root is a `recorditem`); its
+    direct `dataitem` children (tag compared case-insensitively) are the items; with no list, the root's
+    direct `dataitem`s. Each field is the direct child of that name, else the first descendant of that
+    name, as text content trimmed like String.trim.
+    """
+
+    xml = _js_trim(record_xml)
+    if len(xml) > RECORD_XML_MAX_CHARS:
         raise RecordError("The forwarded chat history is too large to read.")
-    if text.startswith("&lt;"):
-        # One level of XML escaping (kept as text, not CDATA): decoded once, and it must be text only.
-        decoded: list[str] = []
+    if not xml:
+        return 0, []
+    normalized = _FRONTEND_AMP_RE.sub("&amp;", _FRONTEND_CONTROL_RE.sub("", xml.replace("&#x20;", " ")))
+    root = _dom(normalized)
+    lists = [el for el in _elements(root) if el.name == "datalist"]
+    chosen = next((el for el in lists if _closest_by_tag(el, "recorditem") is root), None) or (lists[0] if lists else None)
+    _window_list_check(root, chosen)
+    holder = chosen if chosen is not None else root
+    nodes = [c for c in holder.children if isinstance(c, _Node) and c.name.lower() == "dataitem"]
+    return len(nodes), [_window_item(node) for node in nodes[:limit]]
 
-        def no_markup(name: str, _attrs: dict[str, str]) -> None:
-            if name != "r" or decoded:
-                raise RecordError("The forwarded chat history mixes text and markup.")
 
-        try:
-            parse_xml(("<r>" + text + "</r>").encode("utf-8"), start=no_markup, chars=decoded.append, encoding="UTF-8")
-        except Refused as exc:
-            raise RecordError("The forwarded chat history is not well-formed XML.") from exc
-        text = "".join(decoded).strip()
-    return _repair_for_display(text).strip().encode("utf-8")
+def _window_list_check(root: _Node, chosen: Optional[_Node]) -> None:
+    """Refuse shapes where the list the window shows is ambiguous (it would show the first one anyway)."""
+
+    if sum(1 for c in root.children if isinstance(c, _Node) and c.name == "datalist") > 1:
+        raise RecordError("The forwarded chat history has more than one item list; the app shows only one.")
+    if chosen is not None and chosen.parent is not root:
+        raise RecordError("The forwarded chat history's listed items are not its own top-level list.")
+
+
+def project_displayed_record(record_xml: str, limit: int = 200) -> tuple[int, list[dict[str, str]]]:
+    """The window's items (`window_items`) in the tools' item shape (`_record_item`): what is shown and what
+    the stored record is compared with. RecordError when the window would list nothing or is ambiguous."""
+
+    count, listed = window_items(record_xml, limit)
+    return count, [_record_item({
+        "datatype": w["datatype"], "sourcename": w["sourcename"], "sourcetime": w["sourcetime"], "datatitle": w["datatitle"],
+        "datadesc": w["datadesc"], "datafmt": w["datafmt"], "duration": w["duration"], "datasize": w["datasize"],
+        "fullmd5": w["fullmd5"], "thumbfullmd5": w["thumbfullmd5"], "md5": w["md5"], "fromnewmsgid": w["fromnewmsgid"],
+        "srcMsgCreateTime": w["srcMsgCreateTime"],
+    }) for w in listed]
+
+
+def parse_record(record_xml: str, limit: int = 200) -> tuple[int, list[dict[str, str]]]:
+    """Display path: the forwarded-history items the chat window lists (`project_displayed_record`)."""
+
+    return project_displayed_record(record_xml, limit)
 
 
 def _parse_record_bytes(data: bytes, limit: int) -> tuple[int, list[dict[str, str]]]:
@@ -225,7 +339,8 @@ def _parse_record_bytes(data: bytes, limit: int) -> tuple[int, list[dict[str, st
 
     path: list[str] = []
     items: list[dict[str, str]] = []
-    state: dict[str, Any] = {"count": 0, "elements": 0, "item": None, "field": None, "buf": [], "seen": set(), "dup": set()}
+    state: dict[str, Any] = {"count": 0, "elements": 0, "item": None, "field": None, "buf": [], "seen": set(), "dup": set(),
+                             "lists": 0, "field_depth": 0}
 
     def start(name: str, attrs: dict[str, str]) -> None:
         state["elements"] += 1
@@ -234,25 +349,37 @@ def _parse_record_bytes(data: bytes, limit: int) -> tuple[int, list[dict[str, st
         lname = name.lower()
         if not path and lname != "recordinfo":
             raise RecordError("This is not a forwarded chat history.")
+        if name == "datalist":
+            # One list, a child of the root, and the first <datalist> in the document (the one the app lists).
+            if len(path) == 1:
+                state["lists"] += 1
+                if state["lists"] > 1:
+                    raise RecordError("The forwarded chat history has more than one item list; the app shows only one.")
+            elif state["lists"] == 0:
+                raise RecordError("The forwarded chat history has an item list before its own.")
         path.append(lname)
         if len(path) == 3 and path[1] == "datalist" and lname == "dataitem":
             state["count"] += 1
             kind = next((v for k, v in attrs.items() if k.lower() == "datatype"), "")
-            state["item"] = {"datatype": str(kind).strip()} if state["count"] <= limit else None
+            state["item"] = {"datatype": _js_trim(str(kind))} if state["count"] <= limit else None
             state["seen"], state["dup"] = set(), set()
-        elif len(path) == 4 and state["item"] is not None and path[2] == "dataitem" and lname in _RECORD_FIELDS:
-            state["field"], state["buf"] = lname, []
+        elif len(path) == 4 and state["item"] is not None and path[2] == "dataitem" and name in _RECORD_FIELDS:
+            state["field"], state["buf"], state["field_depth"] = name, [], 4
+        elif (len(path) == 5 and state["item"] is not None and path[2] == "dataitem" and path[3] == "emojiitem"
+              and name == "md5"):
+            # A sticker keeps its md5 in the item's own <emojiitem> (dataitem/emojiitem/md5).
+            state["field"], state["buf"], state["field_depth"] = "emojiitem.md5", [], 5
 
     def end(_name: str) -> None:
         lname = path.pop()
-        if state["field"] is not None and len(path) == 3:
+        if state["field"] is not None and len(path) + 1 == state["field_depth"]:
             field = state["field"]
             state["field"] = None
             if field in state["seen"]:
                 state["dup"].add(field)
             else:
                 state["seen"].add(field)
-                state["item"][field] = "".join(state["buf"]).strip()
+                state["item"][field] = _js_trim("".join(state["buf"]))
         elif len(path) == 2 and lname == "dataitem" and state["item"] is not None:
             item = state["item"]
             for field in state["dup"] & _RECORD_BINDING_FIELDS:
@@ -261,7 +388,7 @@ def _parse_record_bytes(data: bytes, limit: int) -> tuple[int, list[dict[str, st
             state["item"] = None
 
     def chars(text: str) -> None:
-        if state["field"] is not None and len(path) == 4:  # text directly inside the field element
+        if state["field"] is not None and len(path) == state["field_depth"]:  # text directly inside the field element
             state["buf"].append(text)
 
     try:
@@ -269,18 +396,6 @@ def _parse_record_bytes(data: bytes, limit: int) -> tuple[int, list[dict[str, st
     except Refused as exc:
         raise RecordError("The forwarded chat history is not well-formed XML.") from exc
     return state["count"], items
-
-
-def parse_record(record_xml: str, limit: int = 200) -> tuple[int, list[dict[str, str]]]:
-    """Display path: (number of items, the first `limit` items) of the payload the app's message parser kept.
-
-    That payload has been through the app's own decoding (which can unescape the whole message and drops
-    CDATA markers), so it is only shown, never used to choose a file: see `stored_record_items`. Character
-    data is repaired for display (`_repair_for_display`); the result is parsed like a stored record.
-    Raises RecordError when it still does not parse.
-    """
-
-    return _parse_record_bytes(_record_document(record_xml), limit)
 
 
 def parse_record_document(document: str, limit: int = 200) -> tuple[int, list[dict[str, str]]]:
@@ -388,14 +503,17 @@ def _record_item(f: dict[str, str]) -> dict[str, str]:
         "dataType": data_type,
         "kind": record_item_kind(data_type, data_format),
         "title": f.get("datatitle", ""),
+        "desc": f.get("datadesc", ""),
         "format": data_format,
         "size": f.get("datasize", ""),
         "duration": f.get("duration", ""),
         "fullmd5": f.get("fullmd5", "").lower(),
         "thumbfullmd5": f.get("thumbfullmd5", "").lower(),
-        "md5": f.get("md5", "").lower(),
+        # a sticker's: `md5`, else `emoticonmd5`, else `emojiMd5` (as the chat window reads them), else the md5 in
+        # the item's own <emojiitem> (which the window reaches as the first `md5` below the item)
+        "md5": (f.get("md5") or f.get("emoticonmd5") or f.get("emojiMd5") or f.get("emojiitem.md5") or "").lower(),
         "fromnewmsgid": f.get("fromnewmsgid", ""),
-        "srcMsgCreateTime": f.get("srcmsgcreatetime", ""),
+        "srcMsgCreateTime": f.get("srcMsgCreateTime", ""),
     }
 
 

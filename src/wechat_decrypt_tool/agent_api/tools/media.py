@@ -11,7 +11,7 @@ from ..registry import ToolContext, ToolError, ToolImage, ToolResult, account_wi
 from ..render import render_content
 from ..resolve import account_arg
 from ._util import ACCOUNT_PROP, bool_arg, int_arg
-from .messages import describe_video, load_ref, stored_forwarded_items, video_meta
+from .messages import MAX_FORWARDED_ITEMS, describe_video, load_ref, stored_forwarded_items, video_meta
 
 DEFAULT_MAX_DIMENSION = 1280
 MAX_DIMENSION = 2048
@@ -154,10 +154,21 @@ def record_picture_request(kind: str, r: dict[str, Any], *, username: str, index
 
 async def forwarded_items(context: ToolContext, username: str, message_id: str, m: dict[str, Any],
                           account: Optional[str]) -> list[dict[str, str]]:
-    """The items of a forwarded chat history for choosing a file or picture: from the stored row only."""
+    """The items of a forwarded chat history for choosing a file or picture: from the stored row only
+    (after it was checked against what the chat window lists)."""
 
-    return await stored_forwarded_items(context, username, str(m.get("id") or message_id), account,
-                                        str(m.get("recordItem") or ""))
+    _count, stored, _listed = await stored_forwarded_items(context, username, str(m.get("id") or message_id), account,
+                                                           str(m.get("recordItem") or ""))
+    return stored
+
+
+def forwarded_item_number(arguments: dict[str, Any]) -> int:
+    """`item`, 0 when absent; past MAX_FORWARDED_ITEMS an explicit error rather than a clamped number."""
+
+    number = int_arg(arguments, "item", 0, 0, 10**9)
+    if number > MAX_FORWARDED_ITEMS:
+        raise ToolError(f"Only the first {MAX_FORWARDED_ITEMS} items of a forwarded chat history can be opened.")
+    return number
 
 
 async def read_picture(context: ToolContext, account: Optional[str], request: dict[str, Any]) -> tuple[bytes, str]:
@@ -194,7 +205,7 @@ async def get_image(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
     username, message_id, m = await _load_message(context, arguments.get("ref"), account)
     render_type = str(m.get("renderType") or "")
     ref = message_ref(username, message_id)
-    item_number = int_arg(arguments, "item", 0, 0, 200)
+    item_number = forwarded_item_number(arguments)
     video: dict[str, Any] = {}
     if item_number:
         if render_type != "chatHistory":

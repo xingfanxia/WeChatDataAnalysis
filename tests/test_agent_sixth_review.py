@@ -132,7 +132,8 @@ def test_a_huge_declared_zstd_frame_in_either_column_is_never_allocated(column):
     row[column] = "0x" + _forged_history_frame(600 * 1024 * 1024).hex()
     outcome, peak = _select(row)
     assert peak < 16 * 1024 * 1024, f"peak {peak // (1024 * 1024)} MB"
-    assert isinstance(outcome, ToolError) or [i["fullmd5"] for i in outcome] == ["", hashlib.md5(SECRET).hexdigest()]
+    stored = outcome[1] if isinstance(outcome, tuple) else outcome
+    assert isinstance(outcome, ToolError) or [i["fullmd5"] for i in stored] == ["", hashlib.md5(SECRET).hexdigest()]
 
 
 @pytest.mark.parametrize("column", ["compress_content", "message_content"])
@@ -172,7 +173,8 @@ def test_ordinary_rows_select_within_the_bounds():
     packed, _ = _select({"compress_content": None,
                          "message_content": "0x" + zstandard.ZstdCompressor().compress(history_message(GOOD).encode()).hex()})
     for outcome in (plain, packed):
-        assert isinstance(outcome, list) and len(outcome) == 2 and outcome[1]["title"] == "b.txt", outcome
+        stored = outcome[1] if isinstance(outcome, tuple) else outcome
+        assert isinstance(stored, list) and len(stored) == 2 and stored[1]["title"] == "b.txt", outcome
     assert SECRET and OTHER_FILE  # fixtures used above
 
 
