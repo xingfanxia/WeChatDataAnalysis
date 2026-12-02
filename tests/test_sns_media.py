@@ -1,8 +1,10 @@
 import asyncio
 import base64
+import contextlib
 import hashlib
 import json
 import os
+import socket
 import sys
 import threading
 import unittest
@@ -19,7 +21,41 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 
-from wechat_decrypt_tool import sns_export_service, sns_media  # noqa: E402  pylint: disable=wrong-import-position
+from wechat_decrypt_tool import safe_fetch, sns_export_service, sns_media  # noqa: E402  pylint: disable=wrong-import-position
+
+CDN_PUBLIC_IP = "93.184.216.34"
+
+
+@contextlib.contextmanager
+def mock_cdn(handler, *, address=CDN_PUBLIC_IP):
+    """Answer SNS CDN requests with `handler` while they go through the real safe_fetch path.
+
+    Every host resolves to `address`. safe_fetch connects to that address with the
+    original Host header and SNI; `handler` sees the logical URL rebuilt from them.
+    Yields the list of raw requests as they left safe_fetch.
+    """
+    real_client = httpx.Client
+    sent: list[httpx.Request] = []
+
+    def getaddrinfo(host, port, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, port))]
+
+    def transport(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        logical = httpx.Request(
+            request.method,
+            f"{request.url.scheme}://{request.headers['host']}{request.url.raw_path.decode()}",
+            headers=request.headers,
+        )
+        return handler(logical)
+
+    def client_factory(*args, **kwargs):
+        return real_client(*args, transport=httpx.MockTransport(transport), **kwargs)
+
+    with mock.patch.object(safe_fetch.socket, "getaddrinfo", getaddrinfo):
+        with mock.patch.object(safe_fetch.httpx, "Client", client_factory):
+            yield sent
+
 
 
 class TestSnsMedia(unittest.TestCase):
@@ -114,7 +150,6 @@ class TestSnsMedia(unittest.TestCase):
         active = 0
         max_active = 0
         calls: list[tuple[str, str]] = []
-        clients: set[int] = set()
         guard = threading.Lock()
 
         async def fake_fetch_image(**kwargs):
@@ -123,7 +158,6 @@ class TestSnsMedia(unittest.TestCase):
                 active += 1
                 max_active = max(max_active, active)
                 calls.append(("image", str(kwargs.get("url") or "")))
-                clients.add(id(kwargs.get("client")))
             await asyncio.sleep(0.02)
             with guard:
                 active -= 1
@@ -135,7 +169,6 @@ class TestSnsMedia(unittest.TestCase):
                 active += 1
                 max_active = max(max_active, active)
                 calls.append(("video", str(kwargs.get("url") or "")))
-                clients.add(id(kwargs.get("client")))
             await asyncio.sleep(0.02)
             with guard:
                 active -= 1
@@ -183,8 +216,6 @@ class TestSnsMedia(unittest.TestCase):
         self.assertEqual(result.failed, 0)
         self.assertEqual(len(calls), 9)
         self.assertEqual(max_active, 5)
-        self.assertEqual(len(clients), 1)
-        self.assertNotIn(id(None), clients)
 
     def test_remote_image_download_does_not_retry_bad_request(self):
         calls = 0
@@ -195,14 +226,12 @@ class TestSnsMedia(unittest.TestCase):
             return httpx.Response(400, request=request)
 
         async def run() -> None:
-            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-                with self.assertRaises(httpx.HTTPStatusError):
-                    await sns_media._download_sns_remote_bytes(
-                        "https://wxapp.tc.qq.com/stale",
-                        client=client,
-                    )
+            with self.assertRaises(httpx.HTTPStatusError) as caught:
+                await sns_media._download_sns_remote_bytes("https://wxapp.tc.qq.com/stale")
+            self.assertEqual(caught.exception.response.status_code, 400)
 
-        asyncio.run(run())
+        with mock_cdn(handler):
+            asyncio.run(run())
         self.assertEqual(calls, 1)
 
     def test_remote_image_download_does_not_retry_forbidden(self):
@@ -214,14 +243,12 @@ class TestSnsMedia(unittest.TestCase):
             return httpx.Response(403, request=request)
 
         async def run() -> None:
-            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-                with self.assertRaises(httpx.HTTPStatusError):
-                    await sns_media._download_sns_remote_bytes(
-                        "https://mmsns.qpic.cn/sns/retry/0",
-                        client=client,
-                    )
+            with self.assertRaises(httpx.HTTPStatusError) as caught:
+                await sns_media._download_sns_remote_bytes("https://mmsns.qpic.cn/sns/retry/0")
+            self.assertEqual(caught.exception.response.status_code, 403)
 
-        asyncio.run(run())
+        with mock_cdn(handler):
+            asyncio.run(run())
         self.assertEqual(calls, 1)
 
     def test_remote_image_failure_log_has_status_and_redacts_credentials(self):
@@ -233,21 +260,19 @@ class TestSnsMedia(unittest.TestCase):
             return httpx.Response(400, request=request)
 
         async def run(account_dir: Path):
-            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-                return await sns_media.try_fetch_and_decrypt_sns_image_remote(
-                    account_dir=account_dir,
-                    url=(
-                        "https://mmsns.qpic.cn/sns/diagnostic/0"
-                        f"?token={raw_url_token}&idx=9&foo=bar"
-                    ),
-                    key=request_key,
-                    token=request_token,
-                    use_cache=False,
-                    client=client,
-                    diagnostic_id="diag-http-400",
-                )
+            return await sns_media.try_fetch_and_decrypt_sns_image_remote(
+                account_dir=account_dir,
+                url=(
+                    "https://mmsns.qpic.cn/sns/diagnostic/0"
+                    f"?token={raw_url_token}&idx=9&foo=bar"
+                ),
+                key=request_key,
+                token=request_token,
+                use_cache=False,
+                diagnostic_id="diag-http-400",
+            )
 
-        with TemporaryDirectory() as td:
+        with TemporaryDirectory() as td, mock_cdn(handler):
             account_dir = Path(td) / "acc"
             account_dir.mkdir(parents=True, exist_ok=True)
             with mock.patch.object(sns_media.logger, "info") as log_info:
@@ -865,9 +890,9 @@ class TestSnsMedia(unittest.TestCase):
         self.assertEqual(out, u)
 
     def test_fix_sns_cdn_url_uses_tls_alias_for_cert_mismatched_hosts(self):
-        # Both hosts are CNAMEs of socwxsns.video.qq.com and serve its *.video.qq.com
+        # These hosts are CNAMEs of socwxsns.video.qq.com and serve its *.video.qq.com
         # certificate, so https only verifies under the CNAME target.
-        for host in ("vweixinthumb.tc.qq.com", "vweixinf.tc.qq.com"):
+        for host in ("vweixinthumb.tc.qq.com", "vweixinf.tc.qq.com", "snsvideo.c2c.wechat.com"):
             for scheme in ("http", "https"):
                 with self.subTest(host=host, scheme=scheme):
                     out = sns_media.fix_sns_cdn_url(
@@ -903,29 +928,26 @@ class TestSnsMedia(unittest.TestCase):
             return httpx.Response(200, content=b"\xff\xd8\xff\x00jpeg", request=request)
 
         async def run(account_dir: Path):
-            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-                images = [
-                    await sns_media.try_fetch_and_decrypt_sns_image_remote(
-                        account_dir=account_dir,
-                        url="http://vweixinthumb.tc.qq.com/150/20250/snsvideodownload?filekey=abc",
-                        key="",
-                        token="thumb-token",
-                        use_cache=True,
-                        client=client,
-                    )
-                    for _ in range(2)
-                ]
-                video = await sns_media.materialize_sns_remote_video(
+            images = [
+                await sns_media.try_fetch_and_decrypt_sns_image_remote(
                     account_dir=account_dir,
-                    url="http://vweixinf.tc.qq.com/102/20202/snsvideodownload?filekey=abc",
+                    url="http://vweixinthumb.tc.qq.com/150/20250/snsvideodownload?filekey=abc",
                     key="",
-                    token="video-token",
+                    token="thumb-token",
                     use_cache=True,
-                    client=client,
                 )
-                return images, video
+                for _ in range(2)
+            ]
+            video = await sns_media.materialize_sns_remote_video(
+                account_dir=account_dir,
+                url="http://vweixinf.tc.qq.com/102/20202/snsvideodownload?filekey=abc",
+                key="",
+                token="video-token",
+                use_cache=True,
+            )
+            return images, video
 
-        with TemporaryDirectory() as td:
+        with TemporaryDirectory() as td, mock_cdn(handler) as sent:
             account_dir = Path(td)
             images, video = asyncio.run(run(account_dir))
             cached_video = sns_media.get_cached_sns_remote_video(
@@ -936,6 +958,7 @@ class TestSnsMedia(unittest.TestCase):
             )
 
         self.assertEqual(requests, ["socwxsns.video.qq.com", "socwxsns.video.qq.com"])
+        self.assertEqual([r.extensions.get("sni_hostname") for r in sent], ["socwxsns.video.qq.com"] * 2)
         self.assertEqual([image.source for image in images], ["remote", "remote-cache"])
         self.assertIsNotNone(video)
         self.assertEqual(cached_video, video)
@@ -948,26 +971,23 @@ class TestSnsMedia(unittest.TestCase):
             return httpx.Response(200, content=b"\xff\xd8\xff\x00jpeg", request=request)
 
         async def run(account_dir: Path) -> None:
-            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-                await sns_media.try_fetch_and_decrypt_sns_image_remote(
-                    account_dir=account_dir,
-                    url="http://mmsns.qpic.cn/sns/pair/150?token=stale&idx=9&foo=bar",
-                    key="thumb-key",
-                    token="thumb-token",
-                    use_cache=False,
-                    client=client,
-                )
-                await sns_media.try_fetch_and_decrypt_sns_image_remote(
-                    account_dir=account_dir,
-                    url="https://mmsns.qpic.cn/sns/pair/150?foo=bar",
-                    key="origin-key",
-                    token="origin-token",
-                    use_cache=False,
-                    client=client,
-                    force_original=True,
-                )
+            await sns_media.try_fetch_and_decrypt_sns_image_remote(
+                account_dir=account_dir,
+                url="http://mmsns.qpic.cn/sns/pair/150?token=stale&idx=9&foo=bar",
+                key="thumb-key",
+                token="thumb-token",
+                use_cache=False,
+            )
+            await sns_media.try_fetch_and_decrypt_sns_image_remote(
+                account_dir=account_dir,
+                url="https://mmsns.qpic.cn/sns/pair/150?foo=bar",
+                key="origin-key",
+                token="origin-token",
+                use_cache=False,
+                force_original=True,
+            )
 
-        with TemporaryDirectory() as td:
+        with TemporaryDirectory() as td, mock_cdn(handler):
             asyncio.run(run(Path(td)))
 
         self.assertEqual(
@@ -983,19 +1003,130 @@ class TestSnsMedia(unittest.TestCase):
             return httpx.Response(404, request=request)
 
         async def run(account_dir: Path):
-            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-                return await sns_media.try_fetch_and_decrypt_sns_image_remote(
-                    account_dir=account_dir,
-                    url="https://mmsns.qpic.cn/sns/missing/150",
-                    key="thumb-key",
-                    token="thumb-token",
-                    use_cache=False,
-                    client=client,
-                )
+            return await sns_media.try_fetch_and_decrypt_sns_image_remote(
+                account_dir=account_dir,
+                url="https://mmsns.qpic.cn/sns/missing/150",
+                key="thumb-key",
+                token="thumb-token",
+                use_cache=False,
+            )
 
-        with TemporaryDirectory() as td:
+        with TemporaryDirectory() as td, mock_cdn(handler):
             result = asyncio.run(run(Path(td)))
         self.assertIsNone(result)
+
+    def test_overseas_cdn_hosts_are_allowed_by_exact_suffix_only(self):
+        for host in ("mmsns.c2c.wechat.com", "snsvideo.c2c.wechat.com", "mmsns.hk.wechat.com", "MMSNS.C2C.WECHAT.COM"):
+            self.assertTrue(sns_media.is_allowed_sns_media_host(host), host)
+        for host in (
+            "c2c.wechat.com",
+            "evilc2c.wechat.com",
+            "mmsns.c2c.wechat.com.evil.example",
+            "c2c.wechat.com.cn",
+            "www.wechat.com",
+            "wechat.com",
+            "",
+        ):
+            self.assertFalse(sns_media.is_allowed_sns_media_host(host), host)
+
+    def test_overseas_image_and_video_take_the_qpic_pipeline(self):
+        seen: list[tuple[str, str, str]] = []
+        encrypted = b"\x01\x02\x03\x04not_an_image"
+        decoded = b"\xff\xd8\xff\x00jpeg"
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.append((request.url.host, request.url.path, request.url.query.decode()))
+            if request.url.host == "socwxsns.video.qq.com":
+                return httpx.Response(200, content=b"\x00\x00\x00\x18ftypmp42", request=request)
+            return httpx.Response(200, content=encrypted, headers={"x-enc": "1"}, request=request)
+
+        async def run(account_dir: Path):
+            image = await sns_media.try_fetch_and_decrypt_sns_image_remote(
+                account_dir=account_dir,
+                url="http://mmsns.c2c.wechat.com/mmsns/abc/150",
+                key="123",
+                token="thumb-token",
+                use_cache=False,
+            )
+            video = await sns_media.materialize_sns_remote_video(
+                account_dir=account_dir,
+                url="http://snsvideo.c2c.wechat.com/102/20202/stodownload?encfilekey=x",
+                key="",
+                token="video-token",
+                use_cache=False,
+            )
+            return image, video
+
+        with TemporaryDirectory() as td, mock_cdn(handler) as sent:
+            with mock.patch.object(sns_media, "weflow_decrypt_sns_image_bytes", return_value=decoded):
+                image, video = asyncio.run(run(Path(td)))
+                self.assertIsNotNone(video)
+                assert video is not None
+                self.assertTrue(video.exists())
+
+        self.assertEqual(
+            seen,
+            [
+                ("mmsns.c2c.wechat.com", "/mmsns/abc/150", "token=thumb-token&idx=1"),
+                ("socwxsns.video.qq.com", "/102/20202/stodownload", "token=video-token&idx=1&encfilekey=x"),
+            ],
+        )
+        # Connected to the resolved public address over https, with SNI for the CDN name.
+        self.assertEqual([r.url.host for r in sent], [CDN_PUBLIC_IP, CDN_PUBLIC_IP])
+        self.assertEqual([r.url.scheme for r in sent], ["https", "https"])
+        self.assertEqual(
+            [r.extensions.get("sni_hostname") for r in sent],
+            ["mmsns.c2c.wechat.com", "socwxsns.video.qq.com"],
+        )
+        assert image is not None
+        self.assertEqual((image.source, image.media_type, image.payload), ("remote-decrypt", "image/jpeg", decoded))
+
+    def test_cdn_redirect_hops_are_held_to_the_sns_allowlist(self):
+        def to_other_site(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(302, headers={"location": "https://evil.example/x.jpg"}, request=request)
+
+        def to_qpic(request: httpx.Request) -> httpx.Response:
+            if request.url.host == "mmsns.c2c.wechat.com":
+                return httpx.Response(302, headers={"location": "https://mmsns.qpic.cn/mmsns/abc/150"}, request=request)
+            return httpx.Response(200, content=b"\xff\xd8\xff\x00jpeg", request=request)
+
+        async def fetch(account_dir: Path):
+            return await sns_media.try_fetch_and_decrypt_sns_image_remote(
+                account_dir=account_dir,
+                url="https://mmsns.c2c.wechat.com/mmsns/abc/150",
+                key="",
+                token="",
+                use_cache=False,
+            )
+
+        with TemporaryDirectory() as td:
+            with mock_cdn(to_other_site) as sent:
+                with self.assertRaises(sns_media.SnsRemoteMediaUpstreamError):
+                    asyncio.run(fetch(Path(td)))
+            self.assertEqual(len(sent), 1)  # the off-list hop was never connected to
+
+            with mock_cdn(to_qpic) as sent:
+                result = asyncio.run(fetch(Path(td)))
+            self.assertEqual([r.headers["host"] for r in sent], ["mmsns.c2c.wechat.com", "mmsns.qpic.cn"])
+            assert result is not None
+            self.assertEqual(result.media_type, "image/jpeg")
+
+    def test_cdn_name_resolving_to_a_private_address_is_never_connected(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, content=b"\xff\xd8\xff\x00jpeg", request=request)
+
+        with TemporaryDirectory() as td, mock_cdn(handler, address="10.1.2.3") as sent:
+            with self.assertRaises(sns_media.SnsRemoteMediaUpstreamError):
+                asyncio.run(
+                    sns_media.try_fetch_and_decrypt_sns_image_remote(
+                        account_dir=Path(td),
+                        url="https://mmsns.c2c.wechat.com/mmsns/abc/150",
+                        key="",
+                        token="",
+                        use_cache=False,
+                    )
+                )
+        self.assertEqual(sent, [])
 
     def test_export_source_selection_never_crosses_thumbnail_and_origin_credentials(self):
         media = {

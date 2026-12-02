@@ -37,7 +37,7 @@
 |---|---|---|
 | 联系人头像 URL（通常是 `*.qlogo.cn`） | `/api/chat/avatar`：`head_image.db` 里没有头像、且缓存缺失或超过 7 天时 | 带浏览器 UA，失败时换几种伪造的 Referer 重试（`servicewechat.com`、`wx.qq.com`、`mp.weixin.qq.com`、`www.baidu.com`，这些只是请求头，不是去向）。`WECHAT_TOOL_AVATAR_CACHE_ENABLED=0` 可整体关掉远程头像 |
 | `*.qpic.cn`、`*.qlogo.cn`、`*.tc.qq.com` | `/api/chat/media/proxy_image`：链接卡片、引用、合并转发、朋友圈、年度总结里的图片 | 只允许这几个域名 |
-| 朋友圈 CDN（`*.qpic.cn`、`*.video.qq.com` 等） | `/api/sns/media` 本地缓存没命中；`/api/sns/video_remote` 悬停实况图或点开视频 | URL 里带帖子 XML 中的 CDN token |
+| 朋友圈 CDN（`*.qpic.cn`、`*.qlogo.cn`、`*.tc.qq.com`、`*.video.qq.com`，境外账号的 `*.c2c.wechat.com`、`*.hk.wechat.com`；`snsvideo.c2c.wechat.com` 改连 `socwxsns.video.qq.com`） | `/api/sns/media` 本地缓存没命中；`/api/sns/video_remote` 悬停实况图或点开视频；朋友圈导出 | URL 里带帖子 XML 中的 CDN token。只允许这几个域名后缀（`sns_media.is_allowed_sns_media_host`），经 `safe_fetch` 发出：只连公网地址，跟随重定向时每一跳都重新检查地址和域名 |
 | 表情 CDN | `/api/chat/media/emoji` 本地文件缺失或解不开 | |
 | 公众号图片（任意 URL） | `/api/biz/proxy_image`：打开公众号页面 | 见文末附带发现 |
 | 分享文章所在站点（多为 `mp.weixin.qq.com`） | `/api/sns/article_thumb`：朋友圈里没有缩略图的文章 | |

@@ -3,6 +3,7 @@ from __future__ import annotations
 """SNS (Moments) export service (offline ZIP)."""
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
 from functools import lru_cache
@@ -19,8 +20,6 @@ import uuid
 import zipfile
 from pathlib import Path
 from typing import Any, Callable, Literal, Optional
-
-import httpx
 
 from .chat_helpers import _load_contact_rows, _pick_display_name, _resolve_account_dir
 from .account_identity import resolve_account_self_username
@@ -149,7 +148,6 @@ async def _prefetch_sns_remote_media(
     tasks: list[SnsRemoteMediaTask],
     use_cache: bool,
     concurrency: int = _SNS_EXPORT_DOWNLOAD_CONCURRENCY,
-    client: Optional[httpx.AsyncClient] = None,
     should_cancel: Optional[Callable[[], None]] = None,
     on_progress: Optional[Callable[[int, int], None]] = None,
 ) -> SnsRemoteMediaPrefetchResult:
@@ -173,7 +171,7 @@ async def _prefetch_sns_remote_media(
 
     worker_count = min(max(1, int(concurrency or 1)), result.total)
 
-    async def worker(http_client: httpx.AsyncClient) -> None:
+    async def worker() -> None:
         nonlocal completed
         while True:
             try:
@@ -226,7 +224,6 @@ async def _prefetch_sns_remote_media(
                             key=task.key,
                             token=task.token,
                             use_cache=use_cache,
-                            client=http_client,
                         )
                     else:
                         fetched = await _try_fetch_and_decrypt_sns_image_remote(
@@ -235,7 +232,6 @@ async def _prefetch_sns_remote_media(
                             key=task.key,
                             token=task.token,
                             use_cache=use_cache and not force_refresh,
-                            client=http_client,
                             force_original=task.require_original,
                         )
                     if task.kind == "image" and fetched is not None and not _sns_cached_image_meets_task_size(fetched, task):
@@ -273,22 +269,8 @@ async def _prefetch_sns_remote_media(
                     on_progress(completed, result.total)
                 queue.task_done()
 
-    async def run_workers(http_client: httpx.AsyncClient) -> None:
-        await asyncio.gather(*(worker(http_client) for _ in range(worker_count)))
-
-    if client is not None:
-        await run_workers(client)
-    else:
-        client_limits = httpx.Limits(
-            max_connections=worker_count,
-            max_keepalive_connections=worker_count,
-        )
-        async with httpx.AsyncClient(
-            timeout=15.0,
-            follow_redirects=False,
-            limits=client_limits,
-        ) as owned_client:
-            await run_workers(owned_client)
+    # Downloads run on the event loop's default executor (safe_fetch is blocking).
+    await asyncio.gather(*(worker() for _ in range(worker_count)))
     result.elapsed_seconds = time.perf_counter() - started
     return result
 
@@ -1857,18 +1839,9 @@ class SnsExportManager:
 
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
-        remote_client = (
-            httpx.AsyncClient(
-                timeout=15.0,
-                follow_redirects=False,
-                limits=httpx.Limits(
-                    max_connections=_SNS_EXPORT_DOWNLOAD_CONCURRENCY,
-                    max_keepalive_connections=_SNS_EXPORT_DOWNLOAD_CONCURRENCY,
-                ),
-            )
-            if export_format == "html"
-            else None
-        )
+        # CDN downloads go through blocking safe_fetch on the loop's default executor;
+        # size it to the download concurrency (the loop shuts it down on close).
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=_SNS_EXPORT_DOWNLOAD_CONCURRENCY))
 
         def run_async(coro):
             return loop.run_until_complete(coro)
@@ -3177,7 +3150,6 @@ class SnsExportManager:
                                 tasks=media_tasks,
                                 use_cache=use_cache,
                                 concurrency=_SNS_EXPORT_DOWNLOAD_CONCURRENCY,
-                                client=remote_client,
                                 should_cancel=should_cancel,
                                 on_progress=update_media_prepare,
                             ),
@@ -3550,11 +3522,6 @@ class SnsExportManager:
             try:
                 if avatar_conn is not None:
                     avatar_conn.close()
-            except Exception:
-                pass
-            try:
-                if remote_client is not None:
-                    run_async(remote_client.aclose())
             except Exception:
                 pass
             try:

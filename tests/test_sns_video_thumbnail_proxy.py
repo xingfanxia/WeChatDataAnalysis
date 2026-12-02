@@ -13,8 +13,11 @@ class TestSnsVideoThumbnailProxy(unittest.TestCase):
             "const getMediaThumbSrc =", 1
         )[0]
 
-        self.assertIn("host.endsWith('.video.qq.com')", media_url_block)
-        self.assertIn("host.endsWith('.video.qq.com') && isThumbRequest", media_url_block)
+        source = (ROOT / "frontend" / "lib" / "sns-media-source.js").read_text(encoding="utf-8")
+
+        # Host behaviour itself is covered by frontend/tests/sns-media-source.test.mjs.
+        self.assertIn("h.endsWith('.video.qq.com')", source.split("export const isSnsVideoCdnHost", 1)[1])
+        self.assertIn("isSnsCdnHost(host) && (isThumbRequest || !isSnsVideoCdnHost(host))", media_url_block)
         self.assertIn("return `${apiBase}/sns/media?${parts.toString()}`", media_url_block)
 
     def test_video_thumbnail_prefers_video_decryption_key(self):
