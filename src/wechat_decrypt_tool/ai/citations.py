@@ -15,6 +15,7 @@ from ..agent_api.registry import MESSAGE_REF_RE, message_ref
 
 _SNIPPET_LIMIT = 140
 _WHITESPACE = re.compile(r"\s+")
+_ESCAPED_REF_RE = re.compile(r"\[\[msg:([^|\]\s\\]+)\\\|([^\]\s]+)\]\]")
 
 
 @dataclass
@@ -109,7 +110,8 @@ def validate_answer(text: str, ledger: RefLedger) -> ValidatedAnswer:
             )
         return ref.tag
 
-    cleaned = MESSAGE_REF_RE.sub(replace, str(text or ""))
+    # In a Markdown table models escape the tag's separator (`[[msg:a\|1]]`); read it as the tag it is.
+    cleaned = MESSAGE_REF_RE.sub(replace, _ESCAPED_REF_RE.sub(r"[[msg:\1|\2]]", str(text or "")))
     if dropped:
         # Removing a tag can leave doubled spaces before punctuation.
         cleaned = re.sub(r"[ \t]+([，。；、,.;)）])", r"\1", cleaned)

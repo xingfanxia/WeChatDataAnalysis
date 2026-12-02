@@ -42,7 +42,29 @@ const FENCE = /^\s*```/
 const RULE = /^\s*(-{3,}|\*{3,}|_{3,})\s*$/
 const TABLE_SEPARATOR = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/
 
-const splitRow = (line) => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((cell) => cell.trim())
+// Cells split on `|`, except an escaped `\|` and the separator inside a [[msg:session|id]] tag.
+const splitRow = (line) => {
+  const body = line.trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '')
+  const cells = []
+  let current = ''
+  for (let i = 0; i < body.length; i += 1) {
+    const tagEnd = body.startsWith('[[', i) ? body.indexOf(']]', i) : -1
+    if (tagEnd !== -1) {
+      current += body.slice(i, tagEnd + 2).replace(/\\\|/g, '|')
+      i = tagEnd + 1
+    } else if (body[i] === '\\' && body[i + 1] === '|') {
+      current += '|'
+      i += 1
+    } else if (body[i] === '|') {
+      cells.push(current.trim())
+      current = ''
+    } else {
+      current += body[i]
+    }
+  }
+  cells.push(current.trim())
+  return cells
+}
 
 export const parseMarkdown = (input) => {
   const lines = String(input || '').replace(/\r\n?/g, '\n').split('\n')

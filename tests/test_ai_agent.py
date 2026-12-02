@@ -53,6 +53,18 @@ def test_tool_round_trip_and_citation_validation():
     assert next(e for e in events if e["type"] == "final")["answer"] == result.answer
 
 
+def test_citation_escaped_inside_a_markdown_table_is_kept():
+    from wechat_decrypt_tool.ai.citations import Ref, RefLedger, validate_answer
+
+    ledger = RefLedger([Ref(ALPHA, "message_0:Msg_fake:1", "下周六搬家")])
+    tag = ref(ALPHA, 1)
+    escaped = tag.replace("|", "\\|")
+    answer = validate_answer(f"| 谁 | 说了什么 |\n| --- | --- |\n| Alpha | 下周六搬家 {escaped} |", ledger)
+    assert answer.dropped == 0
+    assert tag in answer.text and escaped not in answer.text
+    assert [c["id"] for c in answer.citations] == ["message_0:Msg_fake:1"]
+
+
 def test_system_prompt_ends_with_hard_rules_and_turn_has_reminder():
     assert system_prompt().endswith(HARD_RULES)
     text = user_turn("问题", Scope([ScopeSession(ALPHA, "Alpha")]))

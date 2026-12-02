@@ -37,6 +37,21 @@ describe('markdown', () => {
     ])
   })
 
+  it('keeps citation tags and escaped pipes inside table cells', () => {
+    const [table] = parseMarkdown([
+      '| 谁 | 说了什么 |',
+      '| --- | --- |',
+      '| A | 下周六' + REF_A + ' |',
+      '| B | 借车' + REF_A.replace('|', '\\|') + ' |',
+      '| C | 甲 \\| 乙 |'
+    ].join('\n'))
+    expect(table.type).toBe('table')
+    expect(table.rows.map((row) => row.length)).toEqual([2, 2, 2])
+    expect(table.rows[0][1].at(-1).type).toBe('cite')
+    expect(table.rows[1][1].at(-1)).toEqual(table.rows[0][1].at(-1))
+    expect(table.rows[2][1]).toEqual([{ type: 'text', text: '甲 | 乙' }])
+  })
+
   it('parses headings, lists with nesting, code, tables and quotes', () => {
     const blocks = parseMarkdown([
       '### 结论',
