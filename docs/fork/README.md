@@ -17,7 +17,7 @@
 | [semantic-search.md](semantic-search.md) | 本地语义搜索：模型、索引、成本 |
 | [voice-transcription.md](voice-transcription.md) | 语音转文字：Apple GPU 模型、各模型实测对比、给服务装依赖、跑完积压语音、换模型时的缓存 |
 | [insights.md](insights.md) | 联系人和群的整理、排行、变化、通话、朋友圈互动 |
-| [exports.md](exports.md) | 导出在独立模式下的行为（不封签） |
+| [exports.md](exports.md) | 导出在独立模式下的行为（不封签）；账号归档带什么、可选带上微信目录里的媒体 |
 | [local-edits.md](local-edits.md) | 撤回消息的原文显示、只在本应用生效的修改/隐藏/备注/补录，以及写回微信的副本实验 |
 | [send-message.md](send-message.md) | 代发消息的试验结果、限制和审查结论（没有做成功能） |
 | [network-audit.md](network-audit.md) | 外连清单，哪些在独立模式下被关掉 |

@@ -1742,7 +1742,10 @@ def _guess_wxid_dir_from_common_paths(account_name: str) -> Optional[Path]:
 def _resolve_account_wxid_dir(account_dir: Path) -> Optional[Path]:
     info = _load_account_source_info(account_dir)
     if source_metadata_prefers_decrypted_snapshot(info):
-        return None
+        # Fork: an imported archive may carry a decrypted copy of WeChat's media folder; never a host path.
+        from .standalone_export.archive_media import imported_media_dir
+
+        return imported_media_dir(account_dir)
     wxid_dir = str(info.get("wxid_dir") or "").strip()
     if wxid_dir:
         try:

@@ -891,9 +891,18 @@ export const useApi = () => {
         output_dir: payload.output_dir == null ? null : String(payload.output_dir || '').trim(),
         include_databases: payload.include_databases == null ? true : !!payload.include_databases,
         include_resources: payload.include_resources == null ? true : !!payload.include_resources,
-        file_name: payload.file_name || null
+        file_name: payload.file_name || null,
+        include_media: !!payload.include_media,
+        media_kinds: Array.isArray(payload.media_kinds) ? payload.media_kinds : null
       }
     })
+  }
+
+  // Fork: files and bytes per WeChat media kind an account archive would carry.
+  const getAccountArchiveMediaEstimate = async (account) => {
+    const query = new URLSearchParams()
+    if (account) query.set('account', String(account))
+    return await request('/account/archive_media/estimate' + (query.toString() ? `?${query.toString()}` : ''))
   }
 
   const getAccountArchiveExport = async (exportId) => {
@@ -1232,6 +1241,7 @@ export const useApi = () => {
     getChatGroupMembers,
     exportChatContacts,
     createAccountArchiveExport,
+    getAccountArchiveMediaEstimate,
     getAccountArchiveExport,
     cancelAccountArchiveExport,
     getWrappedAnnual,

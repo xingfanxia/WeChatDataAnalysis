@@ -1,3 +1,4 @@
+import asyncio
 import os
 import re
 import shutil
@@ -17,6 +18,7 @@ from pydantic import BaseModel, Field, SecretStr
 from ..chat_helpers import _resolve_account_dir
 from ..export_integrity import IntegrityZipWriter, write_zip_integrity_sidecars
 from ..standalone_export import sealing_enabled
+from ..standalone_export import archive_media
 from ..native_core_export import (
     decode_export_content_key,
     encrypt_export_file_and_remove_source,
@@ -39,6 +41,10 @@ class AccountArchiveExportRequest(BaseModel):
         None,
         description="Base64-encoded 32-byte WEC1 content key; used only when encrypt=true.",
     )
+    # Fork: WeChat's own chat/Moments media (standalone_export/archive_media.py).
+    include_media: bool = Field(False, description="Also copy media from WeChat's own folder; images are decrypted.")
+    media_kinds: Optional[list[str]] = Field(None, description="Subset of images/videos/files/moments; default all.")
+    media_max_bytes: Optional[int] = Field(None, ge=1, description="Debugging cap on media bytes, newest months first.")
 
 
 class AccountArchiveCancelled(Exception):
@@ -75,6 +81,8 @@ class AccountArchiveExportJob:
     cancel_requested: bool = False
     encrypted: bool = False
     content_key: Optional[bytearray] = field(default=None, repr=False)
+    media_file_count: int = 0
+    media_failures: dict[str, int] = field(default_factory=dict)
 
     def to_public_dict(self) -> dict[str, Any]:
         return {
@@ -95,6 +103,9 @@ class AccountArchiveExportJob:
             "updatedAt": int(self.updated_at or 0),
             "cancelRequested": bool(self.cancel_requested),
             "encrypted": bool(self.encrypted),
+            "mediaFileCount": int(self.media_file_count or 0),
+            "mediaFailedCount": int(sum((self.media_failures or {}).values())),
+            "mediaFailures": dict(self.media_failures or {}),
         }
 
 
@@ -234,6 +245,7 @@ def _iter_selected_account_files(
     tmp_path: Optional[Path],
     zip_path: Optional[Path],
     output_dir: Optional[Path],
+    excluded_paths: tuple[Path, ...] = (),
 ):
     """Fast metadata scan for selected account files.
 
@@ -246,7 +258,7 @@ def _iter_selected_account_files(
     pack_whole_account_folder = include_databases and include_resources
     account_dir_str = os.path.abspath(os.fspath(account_dir))
     excluded_files = set()
-    for candidate in (tmp_path, zip_path):
+    for candidate in (tmp_path, zip_path, *excluded_paths):
         if candidate is None:
             continue
         try:
@@ -270,6 +282,8 @@ def _iter_selected_account_files(
         _check_cancel(job, tmp_path)
         normalized_root = os.path.normcase(os.path.abspath(root))
         if skipped_output_dir is not None and normalized_root == skipped_output_dir:
+            continue
+        if not is_account_root and normalized_root in excluded_files:
             continue
 
         try:
@@ -328,6 +342,65 @@ def _iter_selected_account_files(
             except OSError:
                 continue
 
+def _resolve_media_source_dir(account_dir: Path) -> Path:
+    """WeChat's account folder for this account (for an imported archive: the media copy it brought)."""
+    from ..media_helpers import _resolve_account_wxid_dir
+
+    wechat_dir = _resolve_account_wxid_dir(account_dir)
+    if wechat_dir is None:
+        raise FileNotFoundError("找不到这个账号的微信数据目录，无法带上微信媒体。请取消「微信媒体」后重试。")
+    return wechat_dir
+
+
+def _write_media_items(
+    export_id: str,
+    job: AccountArchiveExportJob,
+    zf: IntegrityZipWriter,
+    raw_zf: zipfile.ZipFile,
+    items: list[archive_media.MediaItem],
+    account_dir: Path,
+    tmp_path: Optional[Path],
+    *,
+    done_files: int,
+    done_bytes: int,
+    total_files: int,
+    total_bytes: int,
+) -> tuple[archive_media.MediaWriteStats, int]:
+    """Fork: add WeChat's media after the account files; progress keeps counting source bytes."""
+    stats = archive_media.MediaWriteStats()
+    if not items:
+        return stats, done_bytes
+    keys = archive_media.load_image_keys(account_dir)
+    prefix = _safe_file_name(account_dir.name, "account")
+    check_cancel = lambda: _check_cancel(job, tmp_path)  # noqa: E731
+    processed_bytes = done_bytes
+    last_progress_at = 0.0
+    for index, item in enumerate(items, start=1):
+        check_cancel()
+        archive_media.write_media_item(
+            zf, raw_zf, item, archive_media.media_arcname(prefix, item),
+            keys=keys, stats=stats, check_cancel=check_cancel,
+        )
+        processed_bytes += item.size
+        now = time.monotonic()
+        if index == len(items) or (now - last_progress_at) >= 0.5:
+            last_progress_at = now
+            processed = done_files + index
+            _update_job(
+                export_id,
+                progress=min(95, 5 + int((processed_bytes / max(1, total_bytes)) * 90)),
+                processed_bytes=processed_bytes,
+                media_file_count=stats.written,
+                media_failures=dict(stats.failures),
+                message="Writing ZIP archive...",
+                detail=(
+                    f"Packed {processed}/{total_files} files "
+                    f"({processed_bytes / 1024 / 1024:.1f}/{total_bytes / 1024 / 1024:.1f} MB)."
+                ),
+            )
+    return stats, processed_bytes
+
+
 def _run_account_archive_export(export_id: str, payload: dict[str, Any]) -> None:
     job = _update_job(export_id, status="running", progress=1, message="Preparing export...", detail="")
     if not job:
@@ -339,7 +412,9 @@ def _run_account_archive_export(export_id: str, payload: dict[str, Any]) -> None
     try:
         include_databases = bool(payload.get("include_databases"))
         include_resources = bool(payload.get("include_resources"))
-        if not include_databases and not include_resources:
+        include_media = bool(payload.get("include_media"))
+        media_kinds = archive_media.normalize_media_kinds(payload.get("media_kinds"))
+        if not include_databases and not include_resources and not include_media:
             raise ValueError("Please select at least one export option.")
 
         _check_cancel(job)
@@ -348,6 +423,7 @@ def _run_account_archive_export(export_id: str, payload: dict[str, Any]) -> None
         _update_job(export_id, account=account_name)
         if include_databases:
             _require_portable_database_pair(account_dir)
+        wechat_dir = _resolve_media_source_dir(account_dir) if include_media else None
         output_dir = _resolve_output_dir(account_dir, payload.get("output_dir"))
         output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -381,17 +457,29 @@ def _run_account_archive_export(export_id: str, payload: dict[str, Any]) -> None
             tmp_path=tmp_path,
             zip_path=zip_path,
             output_dir=output_dir,
+            # Fork: with media the copy comes from WeChat's folder (or is the imported copy itself),
+            # and no image key file is needed in the archive.
+            excluded_paths=(
+                (account_dir / archive_media.MEDIA_DIR_NAME, account_dir / "_media_keys.json") if include_media else ()
+            ),
         ))
-        if not selected_files:
+        media_items: list[archive_media.MediaItem] = []
+        if include_media:
+            _update_job(export_id, message="Scanning WeChat media...", detail="Calculating total archive size.")
+            media_items = archive_media.plan_media(
+                archive_media.scan_wechat_media(wechat_dir, media_kinds, check_cancel=lambda: _check_cancel(job, tmp_path)),
+                payload.get("media_max_bytes"),
+            )
+        if not selected_files and not media_items:
             raise FileNotFoundError("No exportable files found for this account.")
 
         planned_db_count = sum(1 for item in selected_files if item.kind == "database")
         planned_resource_count = sum(1 for item in selected_files if item.kind != "database")
-        total_files = len(selected_files)
-        total_bytes = sum(max(0, int(item.size or 0)) for item in selected_files)
+        total_files = len(selected_files) + len(media_items)
+        total_bytes = sum(max(0, int(item.size or 0)) for item in selected_files) + sum(i.size for i in media_items)
         if include_databases and not include_resources and planned_db_count <= 0:
             raise FileNotFoundError("No database files found for this account.")
-        if include_resources and not include_databases and planned_resource_count <= 0:
+        if include_resources and not include_databases and not include_media and planned_resource_count <= 0:
             raise FileNotFoundError("No resource files found for this account.")
 
         _update_job(
@@ -449,6 +537,10 @@ def _run_account_archive_export(export_id: str, payload: dict[str, Any]) -> None
                             f"({processed_bytes / 1024 / 1024:.1f}/{total_bytes / 1024 / 1024:.1f} MB)."
                         ),
                     )
+            media_stats, processed_bytes = _write_media_items(
+                export_id, job, zf, raw_zf, media_items, account_dir, tmp_path,
+                done_files=processed, done_bytes=processed_bytes, total_files=total_files, total_bytes=total_bytes,
+            )
             if sealing_enabled():  # Fork: standalone archives carry no _integrity/ entries.
                 write_zip_integrity_sidecars(zf, export_id)
 
@@ -466,12 +558,18 @@ def _run_account_archive_export(export_id: str, payload: dict[str, Any]) -> None
         else:
             shutil.move(str(tmp_path), str(final_path))
 
+        detail = f"Exported {db_count} database files and {resource_file_count} resource files."
+        if include_media:
+            detail = (
+                f"Exported {db_count} database files, {resource_file_count} resource files and "
+                f"{media_stats.written} WeChat media files ({media_stats.failed} skipped)."
+            )
         _update_job(
             export_id,
             status="done",
             progress=100,
             message="Export completed.",
-            detail=f"Exported {db_count} database files and {resource_file_count} resource files.",
+            detail=detail,
             database_count=db_count,
             resource_file_count=resource_file_count,
             total_bytes=total_bytes,
@@ -502,8 +600,12 @@ def _run_account_archive_export(export_id: str, payload: dict[str, Any]) -> None
 
 @router.post("/api/account/archive_export", summary="Create account archive export job")
 async def export_account_archive(req: AccountArchiveExportRequest):
-    if not req.include_databases and not req.include_resources:
+    if not req.include_databases and not req.include_resources and not req.include_media:
         raise HTTPException(status_code=400, detail="Please select at least one export option.")
+    try:
+        media_kinds = list(archive_media.normalize_media_kinds(req.media_kinds))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     try:
         content_key = decode_export_content_key(
@@ -519,6 +621,9 @@ async def export_account_archive(req: AccountArchiveExportRequest):
         "include_databases": bool(req.include_databases),
         "include_resources": bool(req.include_resources),
         "file_name": req.file_name,
+        "include_media": bool(req.include_media),
+        "media_kinds": media_kinds,
+        "media_max_bytes": req.media_max_bytes,
     }
     export_id = uuid.uuid4().hex
     job = AccountArchiveExportJob(
@@ -538,6 +643,28 @@ async def export_account_archive(req: AccountArchiveExportRequest):
         erase_export_content_key(content_key)
         raise
     return {"status": "success", "job": job.to_public_dict()}
+
+
+@router.get("/api/account/archive_media/estimate", summary="Estimate WeChat media an account archive would carry")
+async def estimate_account_archive_media(account: Optional[str] = None):
+    """Fork: file count and bytes per media kind (stat only, nothing is read or decrypted)."""
+    account_dir = _resolve_account_dir(account)
+    started_at = time.perf_counter()
+    try:
+        wechat_dir = _resolve_media_source_dir(account_dir)
+    except FileNotFoundError as exc:
+        return {"status": "success", "available": False, "reason": str(exc), "kinds": archive_media.summarize_media([])}
+    items = await asyncio.to_thread(archive_media.scan_wechat_media, wechat_dir)
+    kinds = archive_media.summarize_media(items)
+    return {
+        "status": "success",
+        "available": True,
+        "reason": "",
+        "kinds": kinds,
+        "totalFiles": sum(v["files"] for v in kinds.values()),
+        "totalBytes": sum(v["bytes"] for v in kinds.values()),
+        "elapsedMs": int((time.perf_counter() - started_at) * 1000),
+    }
 
 
 @router.get("/api/account/archive_export/{export_id}/download", summary="Download account archive export file")
