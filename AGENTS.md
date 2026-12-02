@@ -43,6 +43,7 @@ Fork code lives in new modules so upstream merges stay small:
 | `desktop/src/fork-standalone.cjs`, `desktop/electron-builder.fork.cjs` | desktop shell in standalone mode (own identity, no native core/updater) and its build config |
 | `tools/fork/` | service, LaunchAgent and desktop build scripts (`docs/fork/running.md`) |
 | `tools/fork/experiments/local-write/` | copy-only write-back experiment, run inside a sandbox that denies writes to WeChat's directories |
+| `tools/fork/experiments/wechat-send/` | manual spike that drives the official WeChat client through the accessibility API (`docs/fork/send-message.md`); nothing in the backend calls it, and no agent tool may send messages |
 | `docs/fork/` | fork documentation |
 
 Edits to upstream files should be minimal and local (a call into fork code),

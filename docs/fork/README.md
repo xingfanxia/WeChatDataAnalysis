@@ -18,6 +18,7 @@
 | [insights.md](insights.md) | 联系人和群的整理、排行、变化、通话、朋友圈互动 |
 | [exports.md](exports.md) | 导出在独立模式下的行为（不封签） |
 | [local-edits.md](local-edits.md) | 撤回消息的原文显示、只在本应用生效的修改/隐藏/备注/补录，以及写回微信的副本实验 |
+| [send-message.md](send-message.md) | 代发消息的试验结果、限制和审查结论（没有做成功能） |
 | [network-audit.md](network-audit.md) | 外连清单，哪些在独立模式下被关掉 |
 | [running.md](running.md) | 运行方式、搬数据、合并上游 |
 
