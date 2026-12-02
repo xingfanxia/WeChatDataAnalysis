@@ -21,9 +21,11 @@
 
 ```bash
 cd ~/projects/_forks/WeChatDataAnalysis
-uv sync --no-editable                  # 后端依赖装进 .venv
-(cd frontend && npm ci)                # 前端依赖
+uv sync --no-editable --extra semantic-search-gpu   # 后端依赖装进 .venv，含语义搜索的 GPU 组件
+(cd frontend && npm ci)                             # 前端依赖
 ```
+
+`semantic-search-gpu` 只在 Apple 芯片的 Mac 上安装 PyTorch，语义搜索用它在 GPU 上跑更准的嵌入模型（[semantic-search.md](semantic-search.md)）。不带这个 extra 也能运行，语义搜索退回 CPU 模型；之前用 GPU 模型建的索引这时不能查，要重建。所以以后重新 `uv sync` 时也要带上它。`tools/fork/service.sh status` 会显示当前是哪种。
 
 ## 方式一：后台服务
 
@@ -153,7 +155,7 @@ fork 改过的上游文件，合并时最容易冲突（都是小范围的闸门
 合并后：
 
 ```bash
-uv sync --no-editable
+uv sync --no-editable --extra semantic-search-gpu
 uv run --no-sync pytest tests/test_fork_*.py
 node --test desktop/tests/fork-standalone.test.cjs
 ```

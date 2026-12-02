@@ -1,11 +1,19 @@
-"""Embedding model files: explicit download, loading and idle unload.
+"""Embedding model choice, files (explicit download), loading and idle unload.
+
+Two models are known (docs/fork/semantic-search.md has the measurements):
+`CPU_MODEL` runs on ONNX Runtime with the base dependencies everywhere, and
+`GPU_MODEL` runs on the Apple GPU through PyTorch (optional extra
+`semantic-search-gpu`). `selection()` picks one: `WECHAT_TOOL_SEMANTIC_MODEL`
+= `auto` (default: GPU model when its runtime is installed on Apple Silicon,
+else CPU model), `cpu` or `gpu`. The index records which model built it; a
+different active model means a full rebuild.
 
 Nothing is downloaded at startup; `start_model_download()` is the only path
 that touches the network, and it fetches public weights only (no token is
 sent). The download host follows the app's voice-model download-source
 setting (official Hugging Face or hf-mirror).
 
-A loaded model costs about 1 GB of memory. It runs in a worker process
+A loaded model costs 0.5-2 GB of memory. It runs in a worker process
 (`embed_worker.py`), is held through `use_embedder()` leases and is unloaded
 (worker terminated, memory returned to the OS) after `idle_unload_seconds()`
 without a query or user-started build; the next use reloads it. Automatic background
@@ -16,7 +24,10 @@ model they had to load is dropped as soon as they finish.
 from __future__ import annotations
 
 import gc
+import importlib.util
 import os
+import platform
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -31,26 +42,104 @@ from .embedder import ModelSpec
 
 logger = get_logger(__name__)
 
-# Chosen by measurement on this Mac (docs/fork/semantic-search.md): top
-# meaning-level recall among 3k distractors at ~3x multilingual-e5-small's
-# speed. bekko-embedding-v1-a25m holds up better at 20k+ chunks but builds
-# ~3x slower; switching is a spec change plus a rebuild.
-DEFAULT_MODEL = ModelSpec(
+# CPU (ONNX Runtime, base install). Chosen by measurement on this Mac: top
+# meaning-level recall among 3k distractors at ~3x multilingual-e5-small's speed.
+CPU_MODEL = ModelSpec(
     key="bekko-embedding-v1-a8m",
     repo_id="hotchpotch/bekko-embedding-v1-a8m",
     revision="c721113d59a1d91b447450324f51c4b3332c924a",
-    onnx_file="onnx/model.onnx",
+    weights_file="onnx/model.onnx",
     extra_files=("tokenizer.json", "config.json"),
     dim=384,
     pooling="mean",
     max_length=512,
     licence="MIT",
+    size_mb=164,
 )
 
+# Apple GPU (PyTorch MPS, extra `semantic-search-gpu`). Chosen by measurement on this
+# Mac: best meaning-level recall among the candidates whose full build fits in about an
+# hour on the GPU. Queries carry the one-sentence task instruction the model card requires;
+# documents take no prefix.
+GPU_MODEL = ModelSpec(
+    key="multilingual-e5-large-instruct",
+    repo_id="intfloat/multilingual-e5-large-instruct",
+    revision="274baa43b0e13e37fafa6428dbc7938e62e5c439",
+    weights_file="model.safetensors",
+    extra_files=("tokenizer.json", "config.json"),
+    dim=1024,
+    pooling="mean",
+    max_length=512,
+    query_prefix="Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: ",
+    licence="MIT",
+    runtime="torch",
+    dtype="float16",
+    size_mb=1137,
+)
+
+MODELS = {spec.key: spec for spec in (CPU_MODEL, GPU_MODEL)}
+GPU_EXTRA = "semantic-search-gpu"
+GPU_PACKAGES = ("torch", "transformers")
+
 MODELS_DIRNAME = "semantic_models"
+ENV_MODEL = "WECHAT_TOOL_SEMANTIC_MODEL"
 ENV_THREADS = "WECHAT_TOOL_SEMANTIC_THREADS"
 ENV_IDLE_UNLOAD = "WECHAT_TOOL_SEMANTIC_IDLE_UNLOAD_SECONDS"
 DEFAULT_IDLE_UNLOAD_SECONDS = 600
+
+
+def gpu_runtime() -> dict[str, Any]:
+    """Whether the GPU model can run here. Never imports torch into this process.
+
+    Apple Silicon plus the installed extra is taken as "available": every Apple
+    Silicon Mac supported by the pinned PyTorch has MPS. If loading still fails,
+    the worker reports the error and `WECHAT_TOOL_SEMANTIC_MODEL=cpu` switches back.
+    """
+
+    if sys.platform != "darwin" or platform.machine() != "arm64":
+        return {"available": False, "reason": "The GPU model needs a Mac with Apple Silicon."}
+    if getattr(sys, "frozen", False):
+        return {"available": False, "reason": "The packaged app ships the CPU runtime only."}
+    missing = [name for name in GPU_PACKAGES if importlib.util.find_spec(name) is None]
+    if missing:
+        command = f"uv sync --no-editable --extra {GPU_EXTRA}"
+        return {
+            "available": False,
+            "reason": f"GPU runtime not installed ({', '.join(missing)} missing): {command}",
+            "installCommand": command,
+        }
+    return {"available": True, "reason": ""}
+
+
+def selection() -> dict[str, Any]:
+    """The active model and why (`WECHAT_TOOL_SEMANTIC_MODEL`: auto | cpu | gpu)."""
+
+    requested = (os.environ.get(ENV_MODEL, "") or "auto").strip().lower()
+    gpu = gpu_runtime()
+    if requested == "cpu":
+        spec, reason = CPU_MODEL, f"{ENV_MODEL}=cpu"
+    elif requested == "gpu":
+        spec = GPU_MODEL if gpu["available"] else CPU_MODEL
+        reason = f"{ENV_MODEL}=gpu" if gpu["available"] else f"{ENV_MODEL}=gpu, but {gpu['reason']}; using the CPU model"
+    else:
+        spec = GPU_MODEL if gpu["available"] else CPU_MODEL
+        reason = "GPU runtime available" if gpu["available"] else gpu["reason"]
+        if requested != "auto":
+            reason = f"unknown {ENV_MODEL}={requested!r} (use auto, cpu or gpu); {reason}"
+            requested = "auto"
+    return {
+        "requested": requested,
+        "model": spec.key,
+        "runtime": "gpu" if spec.runtime == "torch" else "cpu",
+        "reason": reason,
+        "gpuAvailable": bool(gpu["available"]),
+        "gpuReason": gpu["reason"],
+        "gpuInstallCommand": gpu.get("installCommand", ""),
+    }
+
+
+def active_model() -> ModelSpec:
+    return MODELS[selection()["model"]]
 
 _LOCK = threading.Lock()
 _DOWNLOAD: dict[str, Any] = {"status": "idle"}
@@ -79,11 +168,12 @@ def idle_unload_seconds() -> float:
     return max(5.0, value)
 
 
-def model_dir(spec: ModelSpec = DEFAULT_MODEL) -> Path:
-    return get_output_dir() / MODELS_DIRNAME / spec.key
+def model_dir(spec: Optional[ModelSpec] = None) -> Path:
+    return get_output_dir() / MODELS_DIRNAME / (spec or active_model()).key
 
 
-def is_downloaded(spec: ModelSpec = DEFAULT_MODEL) -> bool:
+def is_downloaded(spec: Optional[ModelSpec] = None) -> bool:
+    spec = spec or active_model()
     root = model_dir(spec)
     return all((root / name).is_file() and (root / name).stat().st_size > 0 for name in spec.files)
 
@@ -94,9 +184,13 @@ def _dir_bytes(root: Path) -> int:
     return sum(p.stat().st_size for p in root.rglob("*") if p.is_file())
 
 
-def model_status(spec: ModelSpec = DEFAULT_MODEL) -> dict[str, Any]:
+def model_status() -> dict[str, Any]:
+    chosen = selection()
+    spec = active_model()
     with _LOCK:
         download = dict(_DOWNLOAD)
+    if download.get("key") not in (None, spec.key):
+        download = {"status": "idle"}  # a download of the other model
     if download.get("status") == "downloading":
         download["downloadedBytes"] = _dir_bytes(model_dir(spec))
     return {
@@ -105,6 +199,9 @@ def model_status(spec: ModelSpec = DEFAULT_MODEL) -> dict[str, Any]:
         "revision": spec.revision,
         "licence": spec.licence,
         "dim": spec.dim,
+        "runtime": "gpu" if spec.runtime == "torch" else "cpu",
+        "sizeMb": spec.size_mb,
+        "selection": chosen,
         "downloaded": is_downloaded(spec),
         "path": str(model_dir(spec)),
         "sizeBytes": _dir_bytes(model_dir(spec)),
@@ -153,14 +250,19 @@ def _download_worker(spec: ModelSpec) -> None:
             _DOWNLOAD.update(status="error", finishedAt=int(time.time()), error=f"{type(exc).__name__}: {exc}")
 
 
-def start_model_download(spec: ModelSpec = DEFAULT_MODEL) -> dict[str, Any]:
+def start_model_download() -> dict[str, Any]:
+    """Download the active model's files (the only network access of this feature)."""
+
+    spec = active_model()
     with _LOCK:
         if _DOWNLOAD.get("status") == "downloading":
             return {**_DOWNLOAD}
         _DOWNLOAD.clear()
-        _DOWNLOAD.update(status="downloading", startedAt=int(time.time()), finishedAt=None, error="", totalBytes=None)
+        _DOWNLOAD.update(
+            status="downloading", key=spec.key, startedAt=int(time.time()), finishedAt=None, error="", totalBytes=None
+        )
     threading.Thread(target=_download_worker, args=(spec,), daemon=True, name="semantic-model-download").start()
-    return model_status(spec)
+    return model_status()
 
 
 def _load(spec: ModelSpec, threads: int) -> ProcessEmbedder:
@@ -169,13 +271,14 @@ def _load(spec: ModelSpec, threads: int) -> ProcessEmbedder:
 
 @contextmanager
 def use_embedder(
-    spec: ModelSpec = DEFAULT_MODEL, *, threads: Optional[int] = None, touch: bool = True
+    spec: Optional[ModelSpec] = None, *, threads: Optional[int] = None, touch: bool = True
 ) -> Iterator[ProcessEmbedder]:
     """Lease the shared embedder for (model, threads), loading it if needed.
 
     `touch=False` (automatic updates) does not count as use for idle unload.
     """
 
+    spec = spec or active_model()
     if not is_downloaded(spec):
         raise FileNotFoundError("Semantic search model is not downloaded.")
     key = (spec.key, int(threads or default_threads()))
@@ -228,7 +331,8 @@ def unload_idle(now: Optional[float] = None) -> list[tuple[str, int]]:
     return dropped
 
 
-def loaded_status(spec: ModelSpec = DEFAULT_MODEL) -> dict[str, Any]:
+def loaded_status(spec: Optional[ModelSpec] = None) -> dict[str, Any]:
+    spec = spec or active_model()
     now = _clock()
     with _EMBEDDER_LOCK:
         keys = [k for k in _EMBEDDERS if k[0] == spec.key]

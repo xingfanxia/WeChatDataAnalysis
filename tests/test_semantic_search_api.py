@@ -29,7 +29,8 @@ def app(tmp_path, monkeypatch):
     monkeypatch.setattr(route, "_resolve_account_dir", lambda account: tmp_path)
     monkeypatch.setattr(models, "is_downloaded", lambda spec=None: True)
     monkeypatch.setattr(models, "_load", lambda spec, threads: FakeEmbedder())
-    monkeypatch.setattr(models, "DEFAULT_MODEL", dataclasses.replace(models.DEFAULT_MODEL, key=FakeEmbedder.model_key))
+    fake_spec = dataclasses.replace(models.CPU_MODEL, key=FakeEmbedder.model_key, dim=FakeEmbedder.dim)
+    monkeypatch.setattr(models, "active_model", lambda: fake_spec)
     monkeypatch.setattr(models, "_EMBEDDERS", {})
     monkeypatch.setattr(models, "_LAST_USED", {})
     monkeypatch.setattr(models, "_LEASES", {})
@@ -114,6 +115,21 @@ def test_agent_tool_explains_missing_index(app):
     result = asyncio.run(call_tool("wechat_semantic_search", {"query": "搬家"}, context))
     assert result.is_error
     assert "not been built" in result.text and "POST /api/semantic-search/build" in result.text
+
+
+def test_another_active_model_explains_the_rebuild(app, monkeypatch):
+    other = dataclasses.replace(models.CPU_MODEL, key="other-model")
+    monkeypatch.setattr(models, "active_model", lambda: other)
+    monkeypatch.setattr(models, "selection", lambda: {"model": "other-model", "reason": "GPU runtime not installed"})
+    status = get(app, "/api/semantic-search/status").json()
+    assert status["index"]["modelMatches"] is False and status["model"]["key"] == "other-model"
+    assert status["model"]["selection"]["reason"] == "GPU runtime not installed"
+    resp = get(app, "/api/semantic-search/query", q="搬家")
+    assert resp.status_code == 409 and resp.json()["detail"]["code"] == "index_model_mismatch"
+    result = asyncio.run(call_tool("wechat_semantic_search", {"query": "搬家"}, ToolContext(api=InternalApi(app))))
+    assert result.is_error
+    assert FakeEmbedder.model_key in result.text and "other-model" in result.text
+    assert "GPU runtime not installed" in result.text and "rebuild=true" in result.text
 
 
 def test_status_and_query_while_a_first_build_is_creating_the_schema(app, tmp_path):

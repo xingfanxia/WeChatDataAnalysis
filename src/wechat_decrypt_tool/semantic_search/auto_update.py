@@ -50,7 +50,8 @@ class _Pending:
 
 
 def _ready(account_dir: Path) -> bool:
-    return models.is_downloaded() and builder.index_compatible(account_dir, models.DEFAULT_MODEL.key)
+    spec = models.active_model()
+    return models.is_downloaded(spec) and builder.index_compatible(account_dir, spec.key)
 
 
 def _db_mtime(account_dir: Path) -> int:

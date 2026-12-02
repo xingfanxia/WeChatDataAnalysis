@@ -295,18 +295,18 @@ class _LazyEmbedder:
     An incremental update that finds nothing new never loads the ~1 GB model.
     """
 
-    def __init__(self, options: BuildOptions):
+    def __init__(self, options: BuildOptions, spec: Any):
         from . import models
 
-        self._models, self._options = models, options
-        self.model_key, self.dim = models.DEFAULT_MODEL.key, models.DEFAULT_MODEL.dim
+        self._models, self._options, self._spec = models, options, spec
+        self.model_key, self.dim = spec.key, spec.dim
         self.threads = int(options.threads or models.default_threads())
         self._lease = None
         self._embedder = None
 
     def embed(self, texts: Sequence[str], *, is_query: bool = False) -> np.ndarray:
         if self._embedder is None:
-            self._lease = self._models.use_embedder(threads=self.threads, touch=not self._options.auto)
+            self._lease = self._models.use_embedder(self._spec, threads=self.threads, touch=not self._options.auto)
             self._embedder = self._lease.__enter__()
         return self._embedder.embed(texts, is_query=is_query)
 
@@ -320,12 +320,13 @@ def _build_with_model(account_dir: Path, options: BuildOptions, cancel: threadin
     from . import models
     from .source import AccountSource, list_index_chats
 
-    if not models.is_downloaded():
+    spec = models.active_model()  # fixed for the whole build
+    if not models.is_downloaded(spec):
         raise FileNotFoundError("Semantic search model is not downloaded.")
-    embedder = _LazyEmbedder(options)
+    embedder = _LazyEmbedder(options, spec)
     source = None
     try:
-        _update(key, {"phase": "listing", "threads": embedder.threads})
+        _update(key, {"phase": "listing", "threads": embedder.threads, "modelKey": spec.key})
         if options.only_usernames:
             chats = list(dict.fromkeys(options.only_usernames))
         else:

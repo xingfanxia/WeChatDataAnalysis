@@ -51,6 +51,12 @@ voice-transcription-gpu = [
     "torch==2.9.1",
     "transformers==5.17.0",
 ]
+# fork：语义搜索在 Apple 芯片 GPU（PyTorch MPS）上跑更准的嵌入模型（docs/fork/semantic-search.md）。
+# 版本与 voice-transcription-gpu 保持一致，两个 extra 可同时安装。
+semantic-search-gpu = [
+    "torch==2.9.1; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "transformers==5.17.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
 
 [dependency-groups]
 dev = [

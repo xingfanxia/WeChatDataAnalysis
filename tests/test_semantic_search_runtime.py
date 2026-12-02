@@ -33,8 +33,8 @@ def fake_models(monkeypatch):
         return loads[-1]
 
     monkeypatch.setattr(models, "_clock", clock)
-    fake_spec = dataclasses.replace(models.DEFAULT_MODEL, key=FakeEmbedder.model_key, dim=FakeEmbedder.dim)
-    monkeypatch.setattr(models, "DEFAULT_MODEL", fake_spec)
+    fake_spec = dataclasses.replace(models.CPU_MODEL, key=FakeEmbedder.model_key, dim=FakeEmbedder.dim)
+    monkeypatch.setattr(models, "active_model", lambda: fake_spec)
     monkeypatch.setattr(models, "_load", load)
     monkeypatch.setattr(models, "is_downloaded", lambda spec=None: True)
     monkeypatch.setattr(models, "_EMBEDDERS", {})
@@ -250,18 +250,19 @@ def test_only_one_backend_builds_an_index_at_a_time(fake_models, tmp_path):
     assert run_build_and_wait(account, builder.BuildOptions(pause_seconds=0, only_usernames=(FRIEND,)))["status"] == "ready"
 
 
-@pytest.mark.skipif(not models.is_downloaded(), reason="needs the downloaded model")
+@pytest.mark.skipif(not models.is_downloaded(models.CPU_MODEL), reason="needs the downloaded CPU model")
 def test_worker_process_matches_in_process_embedder_and_exits_on_close():
     from wechat_decrypt_tool.semantic_search.embed_worker import ProcessEmbedder
     from wechat_decrypt_tool.semantic_search.embedder import OnnxEmbedder
 
     texts = ["周末一起去爬山吗", "someone recommended a dentist", "下周六搬家"]
-    local = OnnxEmbedder(models.model_dir(), models.DEFAULT_MODEL, threads=2).embed(texts, is_query=True)
-    worker = ProcessEmbedder(models.model_dir(), models.DEFAULT_MODEL, threads=2)
+    spec = models.CPU_MODEL
+    local = OnnxEmbedder(models.model_dir(spec), spec, threads=2).embed(texts, is_query=True)
+    worker = ProcessEmbedder(models.model_dir(spec), spec, threads=2)
     try:
         assert worker.pid > 0
         remote = worker.embed(texts, is_query=True)
-        assert remote.shape == (3, models.DEFAULT_MODEL.dim)
+        assert remote.shape == (3, spec.dim)
         assert abs(remote - local).max() < 1e-5
     finally:
         pid = worker.pid

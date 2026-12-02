@@ -57,6 +57,20 @@ agent_loaded() {
   launchctl print "gui/$(id -u)/$LAUNCH_AGENT_LABEL" >/dev/null 2>&1
 }
 
+SYNC_HINT="uv sync --no-editable --extra semantic-search-gpu"
+
+# Semantic search runs its more accurate model on the Apple GPU only when the
+# semantic-search-gpu extra is installed; otherwise it falls back to the CPU model
+# (docs/fork/semantic-search.md). Checked without importing torch.
+semantic_runtime() {
+  [[ "$(uname -s)/$(uname -m)" == "Darwin/arm64" ]] || { echo "CPU model (not Apple Silicon)"; return; }
+  if "$PYTHON" -c 'import importlib.util as u, sys; sys.exit(0 if u.find_spec("torch") and u.find_spec("transformers") else 1)' 2>/dev/null; then
+    echo "GPU model (semantic-search-gpu installed)"
+  else
+    echo "CPU model; GPU runtime missing (run: $SYNC_HINT)"
+  fi
+}
+
 backend_env() {
   export WECHAT_TOOL_STANDALONE=1
   export WECHAT_TOOL_DATA_DIR="$DATA_DIR"
@@ -80,7 +94,7 @@ cmd_build_ui() {
 
 cmd_run() {
   check_port
-  [[ -x "$PYTHON" ]] || die "Python not found at $PYTHON (run: uv sync --no-editable)"
+  [[ -x "$PYTHON" ]] || die "Python not found at $PYTHON (run: $SYNC_HINT)"
   mkdir -p "$DATA_DIR"
   backend_env
   cd "$REPO_ROOT"
@@ -102,7 +116,7 @@ cmd_start() {
     launchctl kickstart "gui/$(id -u)/$LAUNCH_AGENT_LABEL"
     echo "kickstarted LaunchAgent $LAUNCH_AGENT_LABEL"
   else
-    [[ -x "$PYTHON" ]] || die "Python not found at $PYTHON (run: uv sync --no-editable)"
+    [[ -x "$PYTHON" ]] || die "Python not found at $PYTHON (run: $SYNC_HINT)"
     mkdir -p "$LOG_DIR"
     nohup "$0" run >>"$LOG_FILE" 2>&1 </dev/null &
   fi
@@ -116,6 +130,7 @@ cmd_start() {
     fi
   done
   echo "running: pid $(listener_pid), http://$HOST:$PORT/ (data: $DATA_DIR)"
+  echo "semantic search: $(semantic_runtime)"
 }
 
 cmd_stop() {
@@ -154,6 +169,7 @@ cmd_status() {
   echo "ui dir:    $UI_DIR $([[ -f "$UI_DIR/index.html" ]] && echo '(built)' || echo '(missing; run build-ui)')"
   echo "log:       $LOG_FILE"
   echo "agent:     $LAUNCH_AGENT_LABEL $(agent_loaded && echo loaded || echo 'not loaded')"
+  echo "semantic:  $(semantic_runtime)"
   if [[ -z "$pid" ]]; then
     echo "state:     stopped"
     return 3

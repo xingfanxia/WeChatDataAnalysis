@@ -41,7 +41,13 @@ async def _setup_instruction(context: ToolContext, account: Optional[str]) -> st
             "Retry later; meanwhile use wechat_search_messages (keywords)."
         )
     if index.get("exists") and not index.get("modelMatches", True):
-        return f"The semantic index was built with a different model; it must be rebuilt (POST {_API}/build?rebuild=true)."
+        reason = (model.get("selection") or {}).get("reason") or ""
+        return (
+            f"The semantic index was built with model {index.get('modelKey') or 'unknown'}, but the active model is "
+            f"{model.get('key') or 'unknown'}{f' ({reason})' if reason else ''}. Rebuild the index "
+            f"(POST {_API}/build?rebuild=true), or install the runtime of the model that built it. "
+            "Meanwhile use wechat_search_messages (keywords)."
+        )
     return (
         f"The semantic index has not been built for this account. Ask the user to build it (POST {_API}/build); "
         "meanwhile use wechat_search_messages (keywords)."

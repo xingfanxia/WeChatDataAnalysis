@@ -49,7 +49,7 @@
 
 | 去向 | 触发 |
 |---|---|
-| `huggingface.co` 或 `hf-mirror.com` | 设置或解密页里点下载语音转写模型；不带本地 HF 凭据 |
+| `huggingface.co` 或 `hf-mirror.com` | 设置或解密页里点下载语音转写模型，或在「设置 → 语义搜索」里点下载嵌入模型；不带本地 HF 凭据 |
 | `files.pythonhosted.org`、`download*.pytorch.org` | Qwen GPU 运行时，只支持 Windows + NVIDIA，这台 Mac 上不会出现 |
 | 链接、表情、远程缩略图所在主机 | 导出时勾选「下载远程媒体」（默认关）；点击下载表情 |
 | `uri.amap.com`、`channels.weixin.qq.com`、`mp.weixin.qq.com`、`github.com/recarto404`、`sqlitebrowser.org` | 点击链接，用系统浏览器打开 |

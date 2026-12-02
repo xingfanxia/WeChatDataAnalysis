@@ -67,7 +67,7 @@ def _index_status(account_dir: Path) -> dict[str, Any]:
     finally:
         conn.close()
     gen = int(meta.get("current_gen") or 0)
-    model_ok = meta.get("published_model_key") == models.DEFAULT_MODEL.key
+    model_ok = meta.get("published_model_key") == models.active_model().key
     return {
         "exists": True,
         "ready": bool(gen and model_ok),
@@ -230,9 +230,10 @@ async def semantic_query(
 
     def _semantic() -> tuple[Any, Any, list]:
         # Index first: a missing index must not load the ~1 GB model.
-        conn, index = open_index(IndexStore(account_dir), models.DEFAULT_MODEL.key)
+        spec = models.active_model()
+        conn, index = open_index(IndexStore(account_dir), spec.key)
         try:
-            with models.use_embedder() as embedder:
+            with models.use_embedder(spec) as embedder:
                 found = semantic_candidates(
                     conn,
                     index,

@@ -3,8 +3,9 @@
 Why a process: measured on macOS, the tokenizer and ONNX Runtime memory freed
 inside the backend stays resident (footprint unchanged after unload). When the
 model lives in a worker, unloading terminates the worker and the OS reclaims
-all of it. Requests are serialised over one pipe; a query waits for at most
-the build's current batch.
+all of it, including PyTorch and its GPU buffers for the GPU model, which is
+also why the backend process never imports torch. Requests are serialised over
+one pipe; a query waits for at most the build's current batch.
 """
 
 from __future__ import annotations
@@ -29,9 +30,15 @@ def _serve(connection: Any, model_dir: str, spec_fields: dict[str, Any], threads
     os.environ.update(OMP_NUM_THREADS=str(threads), HF_HUB_OFFLINE="1", HF_HUB_DISABLE_TELEMETRY="1")
     try:
         try:
-            from .embedder import OnnxEmbedder
+            spec = ModelSpec(**spec_fields)
+            if spec.runtime == "torch":
+                from .embedder import TorchEmbedder
 
-            embedder = OnnxEmbedder(Path(model_dir), ModelSpec(**spec_fields), threads=threads)
+                embedder = TorchEmbedder(Path(model_dir), spec, threads=threads)
+            else:
+                from .embedder import OnnxEmbedder
+
+                embedder = OnnxEmbedder(Path(model_dir), spec, threads=threads)
         except Exception as exc:
             connection.send({"error": f"{type(exc).__name__}: {exc}"})
             return

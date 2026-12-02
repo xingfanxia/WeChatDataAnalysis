@@ -50,7 +50,10 @@ not rewrites.
 
 ## Working here
 
-- Backend: `uv sync --no-editable`, then `WECHAT_TOOL_PORT=<port> uv run --no-sync main.py`.
+- Backend: `uv sync --no-editable --extra semantic-search-gpu`, then `WECHAT_TOOL_PORT=<port> uv run --no-sync main.py`.
+  The extra (PyTorch, Apple Silicon only) runs semantic search's GPU model; without it the
+  backend falls back to the CPU model, and an index built with the GPU model must be rebuilt
+  (`docs/fork/semantic-search.md`).
   Port `10392` belongs to the installed wuuud app; use another one.
   A backend started on the repo's `output/` becomes the syncing backend for it (it mirrors
   WeChat's live databases, archives deletions and maintains the search index). For a
