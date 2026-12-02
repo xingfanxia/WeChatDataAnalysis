@@ -306,9 +306,13 @@ def record_from_message(message_xml: str) -> str:
     """Binding path: the record document inside a stored chat-history message, as WeChat stored it.
 
     The stored text (a group message starts with `<sender>:` and a newline) must be one well-formed `<msg>`
-    whose `<appmsg>` has `<type>` 19 and exactly one `<recorditem>` holding only text: a CDATA section or
-    escaped text. That text, as the XML parser hands it over (decoded exactly once), is the record document.
-    Markup inside `<recorditem>`, a missing or repeated element, or anything not well-formed raises RecordError.
+    with exactly one `<appmsg>` element in the whole message, a direct child of `<msg>`, and exactly one
+    `<recorditem>` element in the whole message, a direct child of that `<appmsg>`; that `<appmsg>` must also
+    have exactly one direct `<type>` child, 19. Each of the two must be the first place its tag name appears
+    in the stored text (the app's own message parser takes the first `<appmsg`/`<recorditem` it finds, so
+    both pick the same element). The `<recorditem>` must hold only text: a CDATA section or escaped text.
+    That text, as the XML parser hands it over (decoded exactly once), is the record document. Anything
+    else, or anything not well-formed, raises RecordError.
     """
 
     from .file_text import Refused, parse_xml
@@ -320,10 +324,12 @@ def record_from_message(message_xml: str) -> str:
     prefix = _SENDER_PREFIX_RE.match(text)
     if prefix:
         text = text[prefix.end():]
+    data = text.encode("utf-8")
+    lowered = data.lower()  # ASCII lowering keeps byte offsets; the app's search ignores case
     path: list[str] = []
     record: list[str] = []
     kind: list[str] = []
-    seen = {"recorditem": 0, "type": 0, "elements": 0}
+    seen: dict[str, Any] = {"recorditem": 0, "type": 0, "appmsg": 0, "elements": 0, "parser": None}
 
     def start(name: str, _attrs: dict[str, str]) -> None:
         seen["elements"] += 1
@@ -333,10 +339,17 @@ def record_from_message(message_xml: str) -> str:
             raise RecordError("The stored message is not a chat-history message.")
         if path == ["msg", "appmsg", "recorditem"]:
             raise RecordError("The stored forwarded record mixes text and markup.")
-        path.append(name)
-        if path == ["msg", "appmsg", "recorditem"]:
+        at = seen["parser"].CurrentByteIndex
+        if name == "appmsg":
+            seen["appmsg"] += 1
+            if path != ["msg"] or at != lowered.find(b"<appmsg"):
+                raise RecordError("The stored message's <appmsg> is not the single one the app shows.")
+        elif name == "recorditem":
             seen["recorditem"] += 1
-        elif path == ["msg", "appmsg", "type"]:
+            if path != ["msg", "appmsg"] or at != lowered.find(b"<recorditem"):
+                raise RecordError("The stored message's <recorditem> is not the single one the app shows.")
+        path.append(name)
+        if path == ["msg", "appmsg", "type"]:
             seen["type"] += 1
 
     def end(_name: str) -> None:
@@ -349,10 +362,10 @@ def record_from_message(message_xml: str) -> str:
             kind.append(data)
 
     try:
-        parse_xml(text.encode("utf-8"), start=start, end=end, chars=chars, encoding="UTF-8")
+        parse_xml(data, start=start, end=end, chars=chars, encoding="UTF-8", on_parser=lambda p: seen.__setitem__("parser", p))
     except Refused as exc:
         raise RecordError("The stored message is not well-formed XML.") from exc
-    if seen["type"] != 1 or "".join(kind).strip() != "19":
+    if seen["appmsg"] != 1 or seen["type"] != 1 or "".join(kind).strip() != "19":
         raise RecordError("The stored message is not a chat-history message.")
     if seen["recorditem"] != 1:
         raise RecordError("The stored message does not hold exactly one forwarded record.")

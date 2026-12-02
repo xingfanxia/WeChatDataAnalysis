@@ -577,7 +577,8 @@ QUOTE_FULL_CHARS = 4000
 _RECORD_ID_FIELDS = {"fullmd5", "thumbfullmd5", "md5", "fromnewmsgid", "srcMsgCreateTime"}
 _RAW_MESSAGE_ID_RE = re.compile(r"^[A-Za-z0-9_\-]{1,64}:[A-Za-z0-9_]{1,80}:\d{1,12}$")
 _ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
-RAW_XML_MAX_BYTES = 1024 * 1024  # cap of `_raw_xml`'s own decoding (hex bytes, zstd frames); plain text passes as is
+RAW_XML_MAX_BYTES = 1024 * 1024  # cap of `_raw_xml`'s own decoding (hex bytes, zstd frames; plain text passes as is)
+# and of `_column_text` (every column read to bind a forwarded record, plain or zstd)
 _ZSTD_MAX_WINDOW = 1 << 21
 
 
@@ -659,9 +660,11 @@ async def stored_forwarded_items(context: ToolContext, username: str, message_id
                                  account: Optional[str]) -> list[dict[str, str]]:
     """Items of a forwarded chat history read from the stored message row itself (binding path).
 
-    Which file or picture an item is, and the checksum it must match, come only from here: the row's own
-    column (`_raw_xml`: text as stored, or a zstd frame decompressed with a bound), parsed strictly by
-    `render.stored_record_items`. Never the app's parsed `recordItem`, which has been through its message
+    Which file or picture an item is, and the checksum it must match, come only from here: the column the
+    app displays (`_displayed_column`, the app's own choice between `compress_content` and
+    `message_content`), its stored bytes decoded only by a bounded zstd and UTF-8 (`_column_text`), parsed
+    strictly by `render.stored_record_items`. When the other column also holds a record that parses and its
+    items differ, the row is refused. Never the app's parsed `recordItem`, which has been through its message
     decoder. ToolError when the row cannot be read that way.
     """
 
@@ -673,13 +676,64 @@ async def stored_forwarded_items(context: ToolContext, username: str, message_id
     except InternalApiError as exc:
         raise ToolError(f"{RECORD_UNCONFIRMED} the stored message cannot be read.") from exc
     row = dict(data.get("row") or {})
-    xml = _raw_xml(row.get("message_content")) or _raw_xml(row.get("compress_content"))
+    columns = {"compress_content": _column_bytes(row.get("compress_content")),
+               "message_content": _column_bytes(row.get("message_content"))}
+    shown = _displayed_column(columns["compress_content"])
+    other = "message_content" if shown == "compress_content" else "compress_content"
+    xml = _column_text(columns[shown])
     if not xml:
         raise ToolError(f"{RECORD_UNCONFIRMED} the stored message cannot be read.")
     try:
-        return stored_record_items(xml)
+        items = stored_record_items(xml)
     except RecordError as exc:
         raise ToolError(f"{RECORD_UNCONFIRMED} {exc}") from exc
+    other_xml = _column_text(columns[other])
+    if other_xml:
+        try:
+            other_items: Optional[list[dict[str, str]]] = stored_record_items(other_xml)
+        except RecordError:
+            other_items = None  # not a record: nothing to disagree with
+        if other_items is not None and other_items != items:
+            raise ToolError(f"{RECORD_UNCONFIRMED} the message is stored twice with different contents.")
+    return items
+
+
+def _column_bytes(value: Any) -> Optional[bytes]:
+    """A column's stored bytes as /api/chat/messages/raw reports them: None, `0x<hex>`, or UTF-8 text."""
+
+    if value is None:
+        return None
+    text = str(value)
+    if re.fullmatch(r"0x(?:[0-9a-fA-F]{2})*", text):
+        return bytes.fromhex(text[2:])
+    return text.encode("utf-8")
+
+
+def _displayed_column(compress: Optional[bytes]) -> str:
+    """The column the app's message renderer shows (chat_helpers._decode_message_content): `compress_content`
+    whenever it decodes to usable text, else `message_content`. Only the choice is taken from the renderer;
+    its decoded text (unescaped) is not used."""
+
+    if compress is None:
+        return "message_content"
+    from ...chat_helpers import _decode_message_content
+
+    return "compress_content" if _decode_message_content(compress, b"") else "message_content"
+
+
+def _column_text(data: Optional[bytes]) -> str:
+    """A column's XML exactly as stored: a zstd frame decompressed with a bound, then strict UTF-8; "" if not."""
+
+    if not data:
+        return ""
+    if data.startswith(_ZSTD_MAGIC):
+        data = _bounded_zstd(data)
+    if not data or len(data) > RAW_XML_MAX_BYTES:
+        return ""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return ""
 
 
 async def video_meta(context: ToolContext, username: str, message_id: str, account: Optional[str]) -> dict[str, int]:
