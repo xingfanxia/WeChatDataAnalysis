@@ -107,7 +107,7 @@
 | OpenAI，Responses 接口，`gpt-5.5` | 测试连接正常；一次提问 2 轮工具、出处 1 条核实。这个模型每轮都返回推理项，带着推理项续接工具调用正常。 |
 | OpenAI，Chat Completions 接口（固定选择），`gpt-5.5` | 回归通过：测试连接正常；提问多轮调用工具（一次 6 轮、出处 4 条全部核实），token 用量现在有记录（之前为空）。 |
 | OpenAI，Chat Completions 接口，`gpt-6.2-sol` | 不能用（服务商拒绝函数调用），测试连接给出改用 Responses 的提示。 |
-| Claude（Anthropic 原生接口） | 只验证了错误路径：手头的 Key 对 `api.anthropic.com` 无效（`x-api-key` 和 `Authorization: Bearer` 两种方式、`2023-06-01` 和 `2026-10-21` 两个版本都返回 401 `invalid x-api-key`），界面和接口给出「API Key 无效或没有权限（HTTP 401）」。用有效 Key 的正常提问还没有实测，请求格式只有离线测试覆盖。 |
+| Claude（Anthropic 原生接口） | 只验证了错误路径：手头的 Key 对 `api.anthropic.com` 无效（`x-api-key` 和 `Authorization: Bearer` 两种方式、`2023-06-01` 和 `2026-10-21` 两个版本都返回 401 `invalid x-api-key`），界面和接口给出「API Key 无效或没有权限（HTTP 401）」。用有效 Key 的正常提问没有实测，请求格式只有离线测试覆盖；AX 决定不测（2026-12-02，主要通过 MCP 使用）。 |
 
 更早一次（同日）只走 Chat Completions 时，`gpt-5.5` 的「从服务商获取」、对话重开、关掉页面也都验证过；Responses 改动没有碰这些路径。
 
