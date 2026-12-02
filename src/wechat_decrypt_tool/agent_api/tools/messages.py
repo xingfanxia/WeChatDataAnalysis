@@ -18,6 +18,7 @@ from ..render import (
     human_size,
     message_line,
     one_line,
+    RecordError,
     record_items_full,
     render_content,
     render_messages,
@@ -536,7 +537,11 @@ async def get_message(context: ToolContext, arguments: dict[str, Any]) -> ToolRe
         lines.append(f"Video: {described or 'length unknown'}. wechat_get_image shows its cover.")
     elif render_type == "file":
         lines.append("Read the file's text with wechat_read_file (text, PDF, Word, Excel and PowerPoint files).")
-    records = record_items_full(str(m.get("recordItem") or "")) if render_type == "chatHistory" else []
+    try:
+        records = record_items_full(str(m.get("recordItem") or "")) if render_type == "chatHistory" else []
+    except RecordError as exc:
+        records = []
+        lines.append(f"Forwarded messages: not shown ({exc}).")
     if records:
         lines.append(f"Forwarded messages ({len(records)}):")
         media = False
@@ -560,7 +565,7 @@ QUOTE_FULL_CHARS = 4000
 _RECORD_ID_FIELDS = {"fullmd5", "thumbfullmd5", "md5", "fromnewmsgid", "srcMsgCreateTime"}
 _RAW_MESSAGE_ID_RE = re.compile(r"^[A-Za-z0-9_\-]{1,64}:[A-Za-z0-9_]{1,80}:\d{1,12}$")
 _ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
-RAW_XML_MAX_BYTES = 1024 * 1024  # a message's XML; larger rows give no video metadata
+RAW_XML_MAX_BYTES = 1024 * 1024  # cap of `_raw_xml`'s own decoding (hex bytes, zstd frames); plain text passes as is
 _ZSTD_MAX_WINDOW = 1 << 21
 
 
@@ -585,7 +590,13 @@ def _int(value: Any) -> int:
 
 
 def _raw_xml(value: Any) -> str:
-    """Message XML from a /api/chat/messages/raw column (text, or hex of a zstd frame)."""
+    """Message XML from a /api/chat/messages/raw column (text, or hex of a zstd frame).
+
+    Text that already looks like XML is returned unchanged. Only what this helper decodes itself is
+    bounded: hex bytes, and a zstd frame decompressed by streaming (`_bounded_zstd`), at
+    `RAW_XML_MAX_BYTES`; over it the result is "" (no video metadata). This is not a limit on the
+    message path as a whole: the /around route the tools use renders the same row with its own decoder.
+    """
 
     text = str(value or "")
     if "<" in text:

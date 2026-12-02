@@ -115,13 +115,18 @@ _SLOTS = threading.BoundedSemaphore(MAX_PARALLEL_WORKERS)
 
 
 class _Slot:
+    """One admission; `release` gives it back exactly once, whichever thread calls it first."""
+
     def __init__(self) -> None:
         self._held = True
+        self._lock = threading.Lock()
 
     def release(self) -> None:
-        if self._held:
+        with self._lock:
+            if not self._held:
+                return
             self._held = False
-            _SLOTS.release()
+        _SLOTS.release()
 
 
 def admit() -> _Slot:
@@ -250,10 +255,16 @@ def _zip_directory_check(data: bytes) -> None:
         raise Refused(f"The file has more than {ZIP_MAX_ENTRIES} entries; refusing to read it.")
     if cd_size > ZIP_MAX_DIRECTORY_BYTES:
         raise Refused("The zip directory is too large; refusing to read it.")
+    eocd = len(data) - len(tail) + at
+    # Python consults a ZIP64 locator only at exactly 20 bytes before this end record (zipfile._EndRecData64)
+    # and then uses the ZIP64 directory instead; a long comment can push that locator outside `tail`.
+    if eocd >= 20 and data[eocd - 20:eocd - 16] == b"PK\x06\x07":
+        raise Refused("ZIP64 containers are not read.")
     # Python builds one object per directory record it finds in these bytes, whatever the end record
     # declares; count them the same way first (zipfile._EndRecData/_RealGetContents layout).
-    eocd = len(data) - len(tail) + at
-    directory = data[max(0, eocd - cd_size):eocd]
+    if eocd - cd_size < 0:
+        raise Refused("The zip directory is damaged; refusing to read it.")
+    directory = data[eocd - cd_size:eocd]
     count = offset = 0
     while offset + 46 <= len(directory):
         if directory[offset:offset + 4] != b"PK\x01\x02":

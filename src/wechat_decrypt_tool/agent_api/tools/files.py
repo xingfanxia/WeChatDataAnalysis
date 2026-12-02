@@ -17,11 +17,11 @@ import time
 from typing import Any, Callable, Optional
 
 from .. import file_text, local_files
-from ..registry import ToolContext, ToolError, ToolImage, ToolResult, message_ref, tool
-from ..render import human_size, one_line, record_items_full
+from ..registry import ToolContext, ToolError, ToolImage, ToolResult, account_wide_lookups, message_ref, tool
+from ..render import human_size, one_line
 from ..resolve import account_arg
 from ._util import ACCOUNT_PROP, int_arg
-from .media import DEFAULT_MAX_DIMENSION, MAX_DIMENSION, _load_message, fit_image, read_picture
+from .media import DEFAULT_MAX_DIMENSION, MAX_DIMENSION, _load_message, fit_image, forwarded_items, read_picture
 
 DEFAULT_MAX_CHARS = 15_000
 MAX_CHARS_PER_CALL = 50_000
@@ -38,17 +38,27 @@ _PAGING_PROPS = {
 async def extract_attachment(locate: Callable[[float], local_files.LocalFile]) -> tuple[local_files.LocalFile, dict[str, Any]]:
     """Admit the call (before reading anything), then locate, read and extract in one worker thread.
 
-    The slot belongs to that thread and is released only when it finishes, so a
-    cancelled call (the assistant's stop button) still counts until its lookup
-    or parser has actually ended; cancelling also tells the parser to kill its
-    child process. The deadline covers lookup, reading, start-up and the reply.
+    The slot is given back exactly once, whatever happens to the call:
+    - the job started: the job's thread gives it back when it ends, so a cancelled
+      call (the assistant's stop button) still counts until its lookup or parser
+      has actually stopped; cancelling also tells the parser to kill its child;
+    - the job never started (cancelled while waiting for a pool thread, or the
+      submission failed): the caller gives it back, and a job that starts late
+      sees it was abandoned and does nothing.
+    The deadline covers lookup, reading, start-up and the reply.
     """
 
     slot = file_text.admit()
     deadline = time.monotonic() + file_text.WORKER_TIMEOUT_SECONDS
     cancel = threading.Event()
+    state = {"started": False, "abandoned": False}
+    lock = threading.Lock()
 
     def job() -> tuple[local_files.LocalFile, dict[str, Any]]:
+        with lock:
+            if state["abandoned"]:
+                raise ToolError("Reading the file was cancelled.")
+            state["started"] = True
         try:
             local = locate(deadline)
             if time.monotonic() > deadline or cancel.is_set():
@@ -59,8 +69,12 @@ async def extract_attachment(locate: Callable[[float], local_files.LocalFile]) -
 
     try:
         return await asyncio.to_thread(job)
-    except asyncio.CancelledError:
+    except BaseException:
         cancel.set()
+        with lock:
+            if not state["started"]:
+                state["abandoned"] = True
+                slot.release()
         raise
 
 
@@ -136,7 +150,7 @@ async def read_file(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
     if item_number:
         if render_type != "chatHistory":
             raise ToolError("`item` is only for forwarded chat-history messages.")
-        records = record_items_full(str(m.get("recordItem") or ""))
+        records = forwarded_items(m)
         if item_number > len(records):
             raise ToolError(f"That forwarded chat history has {len(records)} items.")
         r = records[item_number - 1]
@@ -146,15 +160,19 @@ async def read_file(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
         size = int(r["size"]) if _ASCII_DIGITS.match(str(r.get("size") or "")) else None
         month = local_files.month_of(m.get("createTime"))
 
+        account_wide = account_wide_lookups(context)
+
         def locate(deadline: float) -> local_files.LocalFile:
             # Bound by the item's stored checksum: .../Rec/<record>/F/<index>/<name> whose bytes hash to it,
-            # else the md5 lookup, verified the same way. No checksum: refused (read_record_file).
+            # else (account-wide callers only) the md5 lookup, verified the same way. No checksum: refused.
             try:
                 return local_files.read_record_file(account, username=username, index=item_number - 1, name=name,
                                                     size=size, md5=md5, month_hint=month, deadline=deadline)
             except ToolError as exc:
                 if str(exc) not in (local_files.NOT_HERE, local_files.MISMATCH) or not _MD5_RE.match(md5):
                     raise
+                if not account_wide:
+                    raise ToolError(local_files.IN_CHAT_ONLY) from None
                 return local_files.read_attachment_file(account, md5=md5, username=username, deadline=deadline)
 
         local, result = await extract_attachment(locate)

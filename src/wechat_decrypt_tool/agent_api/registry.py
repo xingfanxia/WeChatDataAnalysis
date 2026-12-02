@@ -11,6 +11,7 @@ that opens the chat at that message.
 
 from __future__ import annotations
 
+import contextvars
 import re
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
@@ -64,6 +65,20 @@ class ToolContext:
         from .local_media import read_local_picture
 
         return read_local_picture(account, **kwargs)
+
+
+# Whether the current call may use account-wide lookups by a checksum the sender supplied (forwarded
+# attachments: hardlink table, the app's cache, name search, msg/file by md5). Such a checksum proves the
+# bytes are the same, not that this chat received them. MCP calls carry the owner's account-wide access;
+# the assistant sets this per call from its question scope (ai/agent.py `_run_tool`): True only for an
+# unrestricted question. Anything else (unset, restricted) gets in-chat lookups only.
+ACCOUNT_WIDE_LOOKUPS: contextvars.ContextVar[Optional[bool]] = contextvars.ContextVar("wda_account_wide_lookups", default=None)
+
+
+def account_wide_lookups(context: ToolContext) -> bool:
+    if context.caller == "mcp":
+        return True
+    return ACCOUNT_WIDE_LOOKUPS.get() is True
 
 
 ToolHandler = Callable[[ToolContext, dict[str, Any]], Awaitable[ToolResult]]

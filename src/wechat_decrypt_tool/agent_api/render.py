@@ -9,6 +9,7 @@ duration, voice transcript, what a quote replies to, ...).
 from __future__ import annotations
 
 import html
+import html.entities
 import re
 from typing import Any, Iterable, Optional
 
@@ -71,24 +72,16 @@ _RECORD_TYPE_LABELS = {
 
 
 def _record_items(record_xml: str, limit: int = 4) -> tuple[int, list[str]]:
-    """Summarise a forwarded chat-history `recorditem` payload."""
+    """Summarise a forwarded chat-history `recorditem` payload (structured parse; RecordError if unreadable)."""
 
     if not record_xml:
         return 0, []
-    text = html.unescape(record_xml)
-    items = re.findall(r"<dataitem\b.*?</dataitem>", text, flags=re.IGNORECASE | re.DOTALL)
+    count, items = parse_record(record_xml, limit)
     lines = []
-    for item in items[:limit]:
-        name = re.search(r"<sourcename>(.*?)</sourcename>", item, flags=re.IGNORECASE | re.DOTALL)
-        desc = re.search(r"<datadesc>(.*?)</datadesc>", item, flags=re.IGNORECASE | re.DOTALL)
-        title = re.search(r"<datatitle>(.*?)</datatitle>", item, flags=re.IGNORECASE | re.DOTALL)
-        kind = re.search(r'datatype="(\d+)"', item)
-        label = _RECORD_TYPE_LABELS.get(kind.group(1) if kind else "", "[media]")
-        body = (desc.group(1) if desc else "") or (title.group(1) if title else "") or label
-        body = re.sub(r"<!\[CDATA\[(.*?)\]\]>", r"\1", body, flags=re.DOTALL)
-        who = re.sub(r"<!\[CDATA\[(.*?)\]\]>", r"\1", name.group(1) if name else "").strip()
-        lines.append(f"{who}: {one_line(body, 80)}" if who else one_line(body, 80))
-    return len(items), lines
+    for r in items:
+        who = r["sender"]
+        lines.append(f"{who}: {one_line(r['text'], 80)}" if who else one_line(r["text"], 80))
+    return count, lines
 
 
 _RECORD_IMAGE_FORMATS = {"jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif"}
@@ -110,46 +103,174 @@ def record_item_kind(data_type: str, data_format: str) -> str:
     return "other"
 
 
+class RecordError(ValueError):
+    """The forwarded-history payload is not a well-formed `recordinfo/datalist/dataitem` tree (or is over a limit)."""
+
+
+RECORD_XML_MAX_CHARS = 4 * 1024 * 1024
+RECORD_MAX_DEPTH = 64
+RECORD_MAX_ELEMENTS = 200_000
+# Fields read from an item: only from the item's own child elements, by these (lower-cased) names.
+_RECORD_FIELDS = {"sourcename", "sourcetime", "datadesc", "datatitle", "datafmt", "datasize", "duration",
+                  "fullmd5", "thumbfullmd5", "md5", "fromnewmsgid", "srcmsgcreatetime"}
+# Fields that bind an item to a file: given twice in one item, they are ambiguous and left empty.
+_RECORD_BINDING_FIELDS = {"fullmd5", "thumbfullmd5", "md5", "datatitle", "datasize"}
+
+
+_CDATA_RE = re.compile(r"(<!\[CDATA\[.*?\]\]>)", re.DOTALL)
+_XML_DECL_RE = re.compile(r"<\?xml\b[^>]*?\?>", re.IGNORECASE)
+_BAD_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_BARE_AMP_RE = re.compile(r"&(?!#[0-9]{1,7};|#x[0-9A-Fa-f]{1,6};|[A-Za-z][A-Za-z0-9]{0,31};)")
+_NAMED_ENTITY_RE = re.compile(r"&([A-Za-z][A-Za-z0-9]{0,31});")
+_STRAY_LT_RE = re.compile(r"<(?![A-Za-z_:/!?])")
+
+
+def _named_entity(match: re.Match[str]) -> str:
+    name = match.group(1)
+    if name in {"lt", "gt", "amp", "quot", "apos"}:
+        return match.group(0)
+    char = html.entities.html5.get(name + ";")
+    return "".join(f"&#{ord(c)};" for c in char) if char else f"&amp;{name};"
+
+
+def _repair_text_only(text: str) -> str:
+    """Fix what WeChat leaves unescaped in record text, in ways that can only produce text, never elements.
+
+    Outside CDATA sections: XML declarations are dropped (nested records repeat them), control characters
+    XML forbids become spaces, an `&` that starts no reference becomes `&amp;` (URLs with `?a=1&b=2`), an HTML
+    named entity becomes its numeric reference, and a `<` that cannot start markup becomes `&lt;`. A `<`
+    followed by a name is left alone: if it is not real markup the parse fails and the record is refused.
+    """
+
+    parts = _CDATA_RE.split(text)
+    for i in range(0, len(parts), 2):  # even indexes are outside CDATA
+        part = _XML_DECL_RE.sub("", parts[i])
+        part = _BAD_CONTROL_RE.sub(" ", part)
+        part = _BARE_AMP_RE.sub("&amp;", part)
+        part = _NAMED_ENTITY_RE.sub(_named_entity, part)
+        parts[i] = _STRAY_LT_RE.sub("&lt;", part)
+    return "".join(parts)
+
+
+def _record_document(record_xml: str) -> bytes:
+    """The record as XML bytes: stored as is (`<recordinfo>…`) or escaped once as text (`&lt;recordinfo&gt;…`)."""
+
+    from .file_text import Refused, parse_xml
+
+    text = str(record_xml or "").strip()
+    if len(text) > RECORD_XML_MAX_CHARS:
+        raise RecordError("The forwarded chat history is too large to read.")
+    if text.startswith("&lt;"):
+        # One level of XML escaping (the payload kept as text, not CDATA): decode it as XML character data.
+        decoded: list[str] = []
+        try:
+            parse_xml(("<r>" + text + "</r>").encode("utf-8"), chars=decoded.append)
+        except Refused as exc:
+            raise RecordError("The forwarded chat history is not well-formed XML.") from exc
+        text = "".join(decoded).strip()
+    return _repair_text_only(text).strip().encode("utf-8")
+
+
+def parse_record(record_xml: str, limit: int = 200) -> tuple[int, list[dict[str, str]]]:
+    """(number of items, the first `limit` items) of a forwarded chat-history payload.
+
+    Structured, not searched: the payload must be `<recordinfo>` with `<datalist>`
+    children holding `<dataitem>` elements (DTDs and entity declarations refused,
+    size, depth and element count capped). Before parsing, only text-level repairs
+    are made (`_repair_text_only`); they cannot create or move an element. An item's number is its position among
+    those top-level `dataitem`s; its type is the `datatype` attribute; every field
+    is the text directly inside that item's own child element of that name.
+    Anything deeper (a nested forwarded record, markup inside a description) and
+    anything that is text (CDATA, escaped tags) is never read as a field.
+    Raises RecordError when the payload does not parse or has another shape.
+    """
+
+    from .file_text import Refused, parse_xml
+
+    data = _record_document(record_xml)
+    path: list[str] = []
+    items: list[dict[str, str]] = []
+    state: dict[str, Any] = {"count": 0, "elements": 0, "item": None, "field": None, "buf": [], "seen": set(), "dup": set()}
+
+    def start(name: str, attrs: dict[str, str]) -> None:
+        state["elements"] += 1
+        if state["elements"] > RECORD_MAX_ELEMENTS or len(path) >= RECORD_MAX_DEPTH:
+            raise RecordError("The forwarded chat history is too large or too deeply nested to read.")
+        lname = name.lower()
+        if not path and lname != "recordinfo":
+            raise RecordError("This is not a forwarded chat history.")
+        path.append(lname)
+        if len(path) == 3 and path[1] == "datalist" and lname == "dataitem":
+            state["count"] += 1
+            kind = next((v for k, v in attrs.items() if k.lower() == "datatype"), "")
+            state["item"] = {"datatype": str(kind).strip()} if state["count"] <= limit else None
+            state["seen"], state["dup"] = set(), set()
+        elif len(path) == 4 and state["item"] is not None and path[2] == "dataitem" and lname in _RECORD_FIELDS:
+            state["field"], state["buf"] = lname, []
+
+    def end(_name: str) -> None:
+        lname = path.pop()
+        if state["field"] is not None and len(path) == 3:
+            field = state["field"]
+            state["field"] = None
+            if field in state["seen"]:
+                state["dup"].add(field)
+            else:
+                state["seen"].add(field)
+                state["item"][field] = "".join(state["buf"]).strip()
+        elif len(path) == 2 and lname == "dataitem" and state["item"] is not None:
+            item = state["item"]
+            for field in state["dup"] & _RECORD_BINDING_FIELDS:
+                item[field] = ""
+            items.append(_record_item(item))
+            state["item"] = None
+
+    def chars(text: str) -> None:
+        if state["field"] is not None and len(path) == 4:  # text directly inside the field element
+            state["buf"].append(text)
+
+    try:
+        parse_xml(data, start=start, end=end, chars=chars)
+    except Refused as exc:
+        raise RecordError("The forwarded chat history is not well-formed XML.") from exc
+    if not path and state["elements"] == 0:
+        raise RecordError("This is not a forwarded chat history.")
+    return state["count"], items
+
+
+def _record_item(f: dict[str, str]) -> dict[str, str]:
+    data_type = f.get("datatype", "")
+    data_format = f.get("datafmt", "")
+    return {
+        "sender": f.get("sourcename", ""),
+        "time": f.get("sourcetime", ""),
+        "text": f.get("datadesc") or f.get("datatitle") or _RECORD_TYPE_LABELS.get(data_type, "[media]"),
+        "dataType": data_type,
+        "kind": record_item_kind(data_type, data_format),
+        "title": f.get("datatitle", ""),
+        "format": data_format,
+        "size": f.get("datasize", ""),
+        "duration": f.get("duration", ""),
+        "fullmd5": f.get("fullmd5", "").lower(),
+        "thumbfullmd5": f.get("thumbfullmd5", "").lower(),
+        "md5": f.get("md5", "").lower(),
+        "fromnewmsgid": f.get("fromnewmsgid", ""),
+        "srcMsgCreateTime": f.get("srcmsgcreatetime", ""),
+    }
+
+
 def record_items_full(record_xml: str, limit: int = 200) -> list[dict[str, str]]:
     """All items of a forwarded chat-history payload (for the single-message and media tools).
 
     Items are numbered by their position here (1-based in tool output); the
-    media tools take that number as `item`.
+    media tools take that number as `item`. Structured parse (`parse_record`);
+    raises RecordError when the payload cannot be read, never falls back to a
+    text search.
     """
 
     if not record_xml:
         return []
-    text = html.unescape(record_xml)
-    out = []
-    for item in re.findall(r"<dataitem\b.*?</dataitem>", text, flags=re.IGNORECASE | re.DOTALL)[:limit]:
-        def tag(name: str) -> str:
-            match = re.search(rf"<{name}>(.*?)</{name}>", item, flags=re.IGNORECASE | re.DOTALL)
-            raw = match.group(1) if match else ""
-            return re.sub(r"<!\[CDATA\[(.*?)\]\]>", r"\1", raw, flags=re.DOTALL).strip()
-
-        kind = re.search(r'datatype="(\d+)"', item)
-        data_type = kind.group(1) if kind else ""
-        data_format = tag("datafmt")
-        text = tag("datadesc") or tag("datatitle")
-        out.append(
-            {
-                "sender": tag("sourcename"),
-                "time": tag("sourcetime"),
-                "text": text or _RECORD_TYPE_LABELS.get(data_type, "[media]"),
-                "dataType": data_type,
-                "kind": record_item_kind(data_type, data_format),
-                "title": tag("datatitle"),
-                "format": data_format,
-                "size": tag("datasize"),
-                "duration": tag("duration"),
-                "fullmd5": tag("fullmd5").lower(),
-                "thumbfullmd5": tag("thumbfullmd5").lower(),
-                "md5": tag("md5").lower(),
-                "fromnewmsgid": tag("fromnewmsgid"),
-                "srcMsgCreateTime": tag("srcMsgCreateTime"),
-            }
-        )
-    return out
+    return parse_record(record_xml, limit)[1]
 
 
 def render_content(m: dict[str, Any]) -> str:
@@ -222,8 +343,11 @@ def _render_body(m: dict[str, Any]) -> str:
             parts.append(f" <{url[:300]}>")
         return "".join(parts)
     if rt == "chatHistory":
-        count, preview = _record_items(str(m.get("recordItem") or ""))
         head = f"[forwarded chat history: {one_line(title or content or 'chat record', 120)}"
+        try:
+            count, preview = _record_items(str(m.get("recordItem") or ""))
+        except RecordError:
+            return head + "; its items could not be read]"
         head += f", {count} messages]" if count else "]"
         return head + (" " + " | ".join(preview) if preview else "")
     if rt == "transfer":
@@ -343,7 +467,27 @@ def compact_item(item: dict[str, Any], *, drop: Iterable[str] = ()) -> dict[str,
     return out
 
 
-def scrub_structured(value: Any) -> Any:
-    """Structured tool output with raw and presentation-only fields removed at every depth (MCP boundary)."""
+_SCRUB_MAX_DEPTH = 64
 
-    return _compact_value("", value, 0)
+
+def scrub_structured(value: Any, _depth: int = 0) -> Any:
+    """Structured tool output with raw and presentation-only fields removed at every depth (MCP boundary).
+
+    Only the fields named in `_STRUCTURED_DROP` (and a local edit's replaced text) are taken out; every
+    other value is kept exactly: empty lists and objects, nulls, long strings.
+    """
+
+    if _depth >= _SCRUB_MAX_DEPTH and isinstance(value, (dict, list, tuple)):
+        return "…(nested data omitted)"
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            if k in _STRUCTURED_DROP:
+                continue
+            if k == "localEdit" and isinstance(v, dict):
+                v = {kk: vv for kk, vv in v.items() if kk != "originalContent"}
+            out[k] = scrub_structured(v, _depth + 1)
+        return out
+    if isinstance(value, (list, tuple)):
+        return [scrub_structured(v, _depth + 1) for v in value]
+    return value

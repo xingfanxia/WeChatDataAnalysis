@@ -8,16 +8,24 @@ download), so tools read files here instead.
 `Rec/<record folder>` name cannot be derived from the message or the record
 XML (checked on real data: no field, hash or number matches), so a picture is
 returned only when the md5 of its decoded bytes equals the digest WeChat stored
-for that item and that kind of file: `fullmd5` for the original picture,
-`thumbfullmd5` for a thumbnail (`_t`) or a video's cover, the sticker's own md5
-for a sticker. Each file is checked against one digest, never "either".
-Candidates are this chat's `Rec/*/Img/<item index>` files first (the message's
-month first), then the account-wide digest lookups (hardlink table, the app's
-decoded cache, where a file counts for the digest it is filed under), all
-verified the same way. An item without a usable digest is refused ("cannot
-confirm"); position and size alone never select a picture. Because the bytes
-must hash to the item's own digest, what is returned is that item's content,
-whichever folder it sits in.
+for that item (read from the item's own elements, `render.record_items_full`)
+and that kind of file: `fullmd5` for an original picture, `thumbfullmd5` for a
+picture's thumbnail or a video's cover, the sticker's `md5` (else `fullmd5`).
+Each file is checked against one digest, never "either" (`_digest_for`).
+
+Candidates, in order:
+1. pictures and video covers: this chat's `Rec/*/Img/` entries named for the
+   item (`_IMAGE_ORIGINAL`, `_IMAGE_THUMB`, `_VIDEO_COVER`), the message's month
+   first;
+2. only when `RecordHint.in_chat_only` is false (account-wide callers): the
+   digest looked up across the account. Pictures and covers: the hardlink table,
+   then the app's decoded cache. Stickers (no Rec folder): the sticker lookup
+   without its recursive search, the name search `_scan`, the app's cache.
+A digest only shows the bytes are the same, not that this chat received them,
+so a question limited to some chats gets step 1 only. An item without a usable
+digest is refused ("cannot confirm"); position and size alone never select a
+picture. The deadline is cooperative: it is checked between candidates and
+folders, so a decode already running finishes first.
 
 **Ordinary messages** (image, video cover, sticker) use the message's own
 identifiers with the UI's local lookups. Their stored md5 names the file but is
@@ -61,6 +69,11 @@ UNCONFIRMED = (
     "Cannot confirm which picture belongs to this forwarded item: WeChat stored no checksum for it, so none is "
     "returned."
 )
+IN_CHAT_ONLY = (
+    "No picture in this chat's own forwarded-history folder matches the checksum WeChat stored for this item. "
+    "A question limited to some chats does not look elsewhere in the account (a matching checksum there does "
+    "not show this chat received that picture), so none is returned."
+)
 NOT_CONFIRMED = (
     "No picture on this computer matches the checksum WeChat stored for this forwarded item (it was never "
     "downloaded, or what is there is another picture), so none is returned."
@@ -75,6 +88,7 @@ class RecordHint:
     full_md5: str = ""   # the original picture (`fullmd5`)
     thumb_md5: str = ""  # the thumbnail, or a video's cover (`thumbfullmd5`)
     month: str = ""      # month of the forwarded-history message; its Rec folder is searched first
+    in_chat_only: bool = False  # no account-wide lookups by digest (a question limited to some chats)
 
 
 def _md5_or_empty(value: str) -> str:
@@ -209,9 +223,32 @@ _IMAGE_THUMB = ("{i}_t", "{i}_t.dat")
 _VIDEO_COVER = ("{i}_t", "{i}_t.dat", "{i}_thumb.jpg", "{i}_thumb.jpeg", "{i}_thumb.png", "{i}.jpg", "{i}.jpeg", "{i}.png", "{i}.webp", "{i}")
 
 
-def _is_thumb_name(name: str) -> bool:
-    stem = name.split(".", 1)[0].lower()
-    return stem.endswith("_t") or stem.endswith("_thumb")
+_MEDIA_EXTENSIONS = {".dat", ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".heic"}
+
+
+def _stem(name: str) -> str:
+    """The file name without its media extensions (`a.b_t.jpg.dat` -> `a.b_t`), lower-cased."""
+
+    stem = name.lower()
+    while True:
+        root, ext = os.path.splitext(stem)
+        if ext not in _MEDIA_EXTENSIONS or not root:
+            return stem
+        stem = root
+
+
+def _digest_for(kind: str, root_is_wechat: bool, name: str, looked_up_as: str) -> str:
+    """Which stored digest ("full" or "thumb") a found file must match: exactly one.
+
+    Video covers: thumb. Stickers: their own (full). Pictures in WeChat's folder: thumb when the
+    file's real stem ends with `_t`, else full. A file in the app's cache: the digest it is filed under.
+    """
+
+    if kind == "video_thumb":
+        return "thumb"
+    if kind == "image" and root_is_wechat:
+        return "thumb" if _stem(name).endswith("_t") else "full"
+    return looked_up_as
 
 
 def _rec_candidates(wxid: Path, username: str, record: RecordHint, names: list[tuple[str, str]],
@@ -287,6 +324,7 @@ def _read_record_picture(kind: str, *, account_dir: Path, wxid: Optional[Path], 
         return None
 
     i = str(int(record.index))
+    # 1. This chat's own forwarded-history folders (names say which digest applies).
     if wxid is not None and kind in {"image", "video_thumb"}:
         if kind == "image":
             names = [(n.format(i=i), "full") for n in _IMAGE_ORIGINAL] + [(n.format(i=i), "thumb") for n in _IMAGE_THUMB]
@@ -296,7 +334,9 @@ def _read_record_picture(kind: str, *, account_dir: Path, wxid: Optional[Path], 
             hit = verified(wxid, parts, which)
             if hit:
                 return hit
-    # The digests themselves, anywhere in the account; the bytes must still hash to them.
+    if record.in_chat_only:
+        raise ToolError(IN_CHAT_ONLY)
+    # 2. The digests themselves, anywhere in the account; the bytes must still hash to them.
     for digest, which in ((full, "full"), (thumb, "thumb")):
         if not digest:
             continue
@@ -323,13 +363,7 @@ def _read_record_picture(kind: str, *, account_dir: Path, wxid: Optional[Path], 
             if located is None:
                 continue
             root, parts = located
-            # One digest per file, never "either": the app's cache files a picture under the digest it was
-            # looked up by; in WeChat's folder a `_t` name is a thumbnail, any other picture name an original.
-            if kind == "image" and root == wxid:
-                file_which = "thumb" if _is_thumb_name(parts[-1]) else "full"
-            else:
-                file_which = which
-            hit = verified(root, parts, file_which)
+            hit = verified(root, parts, _digest_for(kind, root == wxid, parts[-1], which))
             if hit:
                 return hit
     raise ToolError(NOT_CONFIRMED)

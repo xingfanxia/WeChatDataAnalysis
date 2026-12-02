@@ -7,8 +7,8 @@ import io
 import re
 from typing import Any, Optional
 
-from ..registry import ToolContext, ToolError, ToolImage, ToolResult, message_ref, tool
-from ..render import record_items_full, render_content
+from ..registry import ToolContext, ToolError, ToolImage, ToolResult, account_wide_lookups, message_ref, tool
+from ..render import RecordError, record_items_full, render_content
 from ..resolve import account_arg
 from ._util import ACCOUNT_PROP, bool_arg, int_arg
 from .messages import describe_video, load_ref, video_meta
@@ -118,7 +118,8 @@ def _int(value: Any) -> int:
     return int(text) if _ASCII_DIGITS.match(text) else 0
 
 
-def record_picture_request(kind: str, r: dict[str, Any], *, username: str, index: int, month: str = "") -> dict[str, Any]:
+def record_picture_request(kind: str, r: dict[str, Any], *, username: str, index: int, month: str = "",
+                           in_chat_only: bool = False) -> dict[str, Any]:
     """What to look for on this computer for a picture inside a forwarded chat history.
 
     The item's position and the digests WeChat stored for it (`local_media.RecordHint`):
@@ -137,7 +138,8 @@ def record_picture_request(kind: str, r: dict[str, Any], *, username: str, index
         value = str(r.get(key) or "").lower()
         return value if _MD5_RE.match(value) else ""
 
-    hint = RecordHint(index=index, full_md5=digest("fullmd5"), thumb_md5=digest("thumbfullmd5"), month=month)
+    hint = RecordHint(index=index, full_md5=digest("fullmd5"), thumb_md5=digest("thumbfullmd5"), month=month,
+                      in_chat_only=in_chat_only)
     if kind == "image":
         return {"kind": "image", "md5s": [], "record": hint, "username": username}
     if kind == "video":
@@ -148,6 +150,15 @@ def record_picture_request(kind: str, r: dict[str, Any], *, username: str, index
             raise ToolError("No stored identifier for this sticker.")
         return {"kind": "emoji", "md5s": sticker[:1], "record": hint, "username": username}
     raise ToolError(f"Item is a {kind} item, not a picture, video or sticker.")
+
+
+def forwarded_items(m: dict[str, Any]) -> list[dict[str, str]]:
+    """The items of a forwarded chat-history message (structured parse); ToolError when it cannot be read."""
+
+    try:
+        return record_items_full(str(m.get("recordItem") or ""))
+    except RecordError as exc:
+        raise ToolError(f"{exc} Its items are not read.") from exc
 
 
 async def read_picture(context: ToolContext, account: Optional[str], request: dict[str, Any]) -> tuple[bytes, str]:
@@ -189,14 +200,15 @@ async def get_image(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
     if item_number:
         if render_type != "chatHistory":
             raise ToolError("`item` is only for forwarded chat-history messages.")
-        records = record_items_full(str(m.get("recordItem") or ""))
+        records = forwarded_items(m)
         if item_number > len(records):
             raise ToolError(f"That forwarded chat history has {len(records)} items.")
         r = records[item_number - 1]
         kind = str(r.get("kind") or "")
         from ..local_files import month_of
 
-        request = record_picture_request(kind, r, username=username, index=item_number - 1, month=month_of(m.get("createTime")))
+        request = record_picture_request(kind, r, username=username, index=item_number - 1, month=month_of(m.get("createTime")),
+                                         in_chat_only=not account_wide_lookups(context))
         data, mime = await read_picture(context, account, request)
         if kind == "video" and _int(r.get("duration")):
             video = {"seconds": _int(r.get("duration"))}

@@ -242,4 +242,5 @@ def test_mcp_boundary_scrubs_every_tools_structured_output(monkeypatch):
     structured = mcp_server.to_call_result(raw).structured_content
     text = json.dumps(structured)
     assert "NESTED-RAW-XML" not in text and "avatar" not in text
-    assert structured == {"authors": [{"username": "u"}], "result": {"status": "ok"}}
+    # Only the named raw/presentation fields go; what is left stays as it was (here an empty object).
+    assert structured == {"authors": [{"username": "u", "last": {}}], "result": {"status": "ok"}}

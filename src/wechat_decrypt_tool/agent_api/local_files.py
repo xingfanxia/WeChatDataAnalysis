@@ -59,6 +59,11 @@ UNCONFIRMED = (
     "Cannot confirm this file belongs to this forwarded message: WeChat stored no checksum for it, so it is not read."
 )
 OUTSIDE = "Refusing a file outside WeChat's folder for this account (or reached through a symbolic link)."
+IN_CHAT_ONLY = (
+    "This forwarded file was not found in this chat's own forwarded-history folder. A question limited to some "
+    "chats does not look for it elsewhere in the account (a matching checksum there does not show this chat "
+    "received that file), so it is not read."
+)
 
 _DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
 _NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)

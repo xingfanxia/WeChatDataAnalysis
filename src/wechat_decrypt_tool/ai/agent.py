@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional, Protocol
 
 from ..agent_api.internal_api import InternalApi
-from ..agent_api.registry import ToolContext, ToolResult, ToolSpec, call_tool, list_tools
+from ..agent_api.registry import ACCOUNT_WIDE_LOOKUPS, ToolContext, ToolResult, ToolSpec, call_tool, list_tools
 from ..logging_config import get_logger
 from .citations import Ref, RefLedger, validate_answer
 from .llm import LLMCancelled, LLMClient, LLMError, ToolCall, ToolDef, ToolResultMessage
@@ -208,7 +208,12 @@ async def _run_tool(
         record["error"] = "超出提问范围"
         return ToolResultMessage(call.id, call.name, str(exc), True), record, ""
     started = time.monotonic()
-    result = await tools.call(call.name, arguments)
+    # A restricted question may not reach files elsewhere in the account by a sender-supplied checksum.
+    token = ACCOUNT_WIDE_LOOKUPS.set(not scope.restricted)
+    try:
+        result = await tools.call(call.name, arguments)
+    finally:
+        ACCOUNT_WIDE_LOOKUPS.reset(token)
     record["ms"] = int((time.monotonic() - started) * 1000)
     text, removed = filter_result_text(result.text or "", scope)
     if removed:
