@@ -88,8 +88,31 @@ def _record_items(record_xml: str, limit: int = 4) -> tuple[int, list[str]]:
     return len(items), lines
 
 
+_RECORD_IMAGE_FORMATS = {"jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif"}
+_RECORD_VIDEO_FORMATS = {"mp4", "mov", "m4v", "avi", "mkv", "webm"}
+
+
+def record_item_kind(data_type: str, data_format: str) -> str:
+    """image | video | file | voice | sticker | link | chatHistory | location | other, for a forwarded item."""
+
+    fmt = str(data_format or "").strip().lower().lstrip(".")
+    by_type = {"2": "image", "4": "video", "8": "file", "3": "voice", "47": "sticker", "37": "sticker",
+               "5": "link", "17": "chatHistory", "6": "location"}
+    if data_type in by_type:
+        return by_type[data_type]
+    if fmt in _RECORD_IMAGE_FORMATS:
+        return "image"
+    if fmt in _RECORD_VIDEO_FORMATS:
+        return "video"
+    return "other"
+
+
 def record_items_full(record_xml: str, limit: int = 200) -> list[dict[str, str]]:
-    """All items of a forwarded chat-history payload (for the single-message tool)."""
+    """All items of a forwarded chat-history payload (for the single-message and media tools).
+
+    Items are numbered by their position here (1-based in tool output); the
+    media tools take that number as `item`.
+    """
 
     if not record_xml:
         return []
@@ -103,6 +126,7 @@ def record_items_full(record_xml: str, limit: int = 200) -> list[dict[str, str]]
 
         kind = re.search(r'datatype="(\d+)"', item)
         data_type = kind.group(1) if kind else ""
+        data_format = tag("datafmt")
         text = tag("datadesc") or tag("datatitle")
         out.append(
             {
@@ -110,6 +134,16 @@ def record_items_full(record_xml: str, limit: int = 200) -> list[dict[str, str]]
                 "time": tag("sourcetime"),
                 "text": text or _RECORD_TYPE_LABELS.get(data_type, "[media]"),
                 "dataType": data_type,
+                "kind": record_item_kind(data_type, data_format),
+                "title": tag("datatitle"),
+                "format": data_format,
+                "size": tag("datasize"),
+                "duration": tag("duration"),
+                "fullmd5": tag("fullmd5").lower(),
+                "thumbfullmd5": tag("thumbfullmd5").lower(),
+                "md5": tag("md5").lower(),
+                "fromnewmsgid": tag("fromnewmsgid"),
+                "srcMsgCreateTime": tag("srcMsgCreateTime"),
             }
         )
     return out

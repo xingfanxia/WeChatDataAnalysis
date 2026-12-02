@@ -70,6 +70,8 @@ class ToolSpec:
     # False for tools that change state (start an export, trigger a sync, send).
     read_only: bool = True
     category: str = "chat"
+    # True for tools that may contact a server outside this computer (MCP `openWorldHint`).
+    open_world: bool = False
 
 
 _REGISTRY: dict[str, ToolSpec] = {}
@@ -90,6 +92,7 @@ def tool(
     input_schema: dict[str, Any],
     read_only: bool = True,
     category: str = "chat",
+    open_world: bool = False,
 ) -> Callable[[ToolHandler], ToolHandler]:
     def decorator(handler: ToolHandler) -> ToolHandler:
         register(
@@ -101,6 +104,7 @@ def tool(
                 handler=handler,
                 read_only=read_only,
                 category=category,
+                open_world=open_world,
             )
         )
         return handler

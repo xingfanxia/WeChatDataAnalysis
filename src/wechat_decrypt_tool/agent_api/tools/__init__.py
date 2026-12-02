@@ -7,6 +7,7 @@ modules to the import list below.
 from . import (  # noqa: F401
     actions,
     contacts,
+    files,
     insights,
     media,
     messages,

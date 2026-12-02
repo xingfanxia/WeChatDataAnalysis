@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import json
 import time
@@ -19,6 +20,8 @@ GROUP = "1000001@chatroom"
 ALICE = "wxid_alice_fixture"
 BOB = "wxid_bob_fixture"
 SELF = "wxid_self_fixture"
+# Real message ids name the chat's own table: Msg_<md5(chat username)>.
+GROUP_TABLE = "Msg_" + hashlib.md5(GROUP.encode("utf-8")).hexdigest()
 
 
 def _ts(text: str) -> int:
@@ -28,7 +31,7 @@ def _ts(text: str) -> int:
 def _msg(i: int, when: str, sender: str, render_type: str = "text", **fields: Any) -> dict[str, Any]:
     names = {ALICE: "Alice Fixture", BOB: "Bob Fixture", SELF: "Self"}
     item = {
-        "id": f"message_0:Msg_fixture:{i}",
+        "id": f"message_0:{GROUP_TABLE}:{i}",
         "localId": i,
         "serverId": 9000 + i,
         "serverIdStr": str(9000 + i),

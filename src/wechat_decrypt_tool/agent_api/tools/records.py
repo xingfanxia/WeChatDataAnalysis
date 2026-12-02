@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..registry import ToolContext, ToolError, ToolResult, tool
-from ..render import compact_item, one_line
+from ..render import compact_item, human_size, one_line
 from ..resolve import account_arg, resolve_chat
 from ..timeparse import TIME_ARG_HELP, format_ts, resolve_range
 from ._util import ACCOUNT_PROP, clip_text, int_arg
@@ -17,6 +17,10 @@ def _name(contact: Any) -> str:
     return ""
 
 
+# Favorites attachments wechat_get_favorite_attachment can open.
+_ATTACHMENT_KINDS = {"image": "picture", "video": "video", "emoji": "sticker", "file": "file"}
+
+
 def _page_footer(lines: list[str], *, has_more: bool, offset: int, count: int) -> None:
     if has_more:
         lines.append(f"(more: call again with offset={offset + count})")
@@ -26,8 +30,9 @@ def _page_footer(lines: list[str], *, has_more: bool, offset: int, count: int) -
     name="wechat_list_favorites",
     title="Favorites (收藏)",
     description=(
-        "Items saved to WeChat Favorites, newest first: type, time, source chat/person, title, text and "
-        "attachment names/links. Filter with `query` (matches title, text, source). Paging: `offset`."
+        "Items saved to WeChat Favorites, newest first: type, time, source chat/person, title, text, numbered "
+        "attachments (#1, #2, ... with names and links) and each favorite's id. Filter with `query` (matches "
+        "title, text, source). Paging: `offset`. Open a picture or file with wechat_get_favorite_attachment."
     ),
     input_schema={
         "type": "object",
@@ -48,15 +53,24 @@ async def list_favorites(context: ToolContext, arguments: dict[str, Any]) -> Too
     )
     items = list(data.get("items") or [])
     lines = [f"Favorites: {data.get('total')} matching, showing {offset + 1 if items else 0}-{offset + len(items)}"]
+    viewable = False
     for item in items:
         source = _name(item.get("sourceContact")) or _name(item.get("conversationContact"))
         title = one_line(item.get("title") or "", 160)
         text = one_line(" ".join(str(t) for t in (item.get("textBlocks") or [])) or item.get("summary") or "", 600)
         attachments = []
-        for a in (item.get("attachments") or [])[:6]:
-            label = one_line(a.get("title") or a.get("typeLabel") or a.get("renderType") or "", 80)
+        all_attachments = [a for a in (item.get("attachments") or []) if isinstance(a, dict)]
+        for number, a in enumerate(all_attachments[:10], start=1):
+            kind = str(a.get("renderType") or "")
+            kind_label = _ATTACHMENT_KINDS.get(kind) or one_line(a.get("typeLabel") or kind or "item", 20)
+            a_title = one_line(a.get("title") or "", 80)
+            size = human_size(a.get("fullSize")) if kind == "file" else ""
+            label = f"#{number} {kind_label}" + (f": {a_title}" if a_title and a_title != kind_label else "") + (f" ({size})" if size else "")
             url = str(a.get("url") or "")
             attachments.append(f"{label} <{url[:200]}>" if url else label)
+            viewable = viewable or kind in _ATTACHMENT_KINDS
+        if len(all_attachments) > 10:
+            attachments.append(f"…{len(all_attachments) - 10} more")
         parts = [f"- {item.get('updateTimeText') or format_ts(item.get('updateTime'))} [{item.get('typeLabel') or item.get('type')}]"]
         if source:
             parts.append(f"from {source}:")
@@ -69,6 +83,8 @@ async def list_favorites(context: ToolContext, arguments: dict[str, Any]) -> Too
         parts.append(f"(favorite id {item.get('localId')})")
         lines.append(" ".join(parts))
     _page_footer(lines, has_more=bool(data.get("hasMore")), offset=offset, count=len(items))
+    if viewable:
+        lines.append("(open a picture, video cover, sticker or file: wechat_get_favorite_attachment with the favorite id and its #)")
     return ToolResult(
         text=clip_text("\n".join(lines)),
         structured={

@@ -38,7 +38,8 @@ INSTRUCTIONS = (
     "Read-only access to the owner's WeChat archive (chats, contacts, groups, Moments, favorites, payments). "
     "Resolve a person or group by name with wechat_find_contacts (or pass the name directly to chat tools), "
     "search with wechat_search_messages before paging through history, read ranges with wechat_get_messages, "
-    "and cite messages with the [[msg:...]] tags the tools return. Times are local to the owner's computer. "
+    "and cite messages with the [[msg:...]] tags the tools return. Look at pictures with wechat_get_image / "
+    "wechat_get_moment_image and read sent files with wechat_read_file. Times are local to the owner's computer. "
     f"Full guide: resource {GUIDE_URI} or prompt {GUIDE_PROMPT}."
 )
 
@@ -58,7 +59,7 @@ def _annotations(spec: Any) -> types.ToolAnnotations:
         read_only_hint=bool(spec.read_only),
         destructive_hint=False,
         idempotent_hint=bool(spec.read_only),
-        open_world_hint=False,
+        open_world_hint=bool(getattr(spec, "open_world", False)),
     )
 
 

@@ -2,12 +2,25 @@
 
 from __future__ import annotations
 
+import hashlib
+import re
 import time
 from datetime import date, datetime
 from typing import Any, Optional
 
+from ..internal_api import InternalApiError
 from ..registry import ToolContext, ToolError, ToolResult, message_ref, tool
-from ..render import compact_item, message_line, record_items_full, render_content, render_messages
+from ..render import (
+    _QUOTE_TYPE_LABELS as QUOTE_MEDIA_TYPES,
+    MAX_QUOTE_CHARS,
+    compact_item,
+    human_size,
+    message_line,
+    one_line,
+    record_items_full,
+    render_content,
+    render_messages,
+)
 from ..resolve import Chat, account_arg, chat_for_username, resolve_chat, resolve_member
 from ..timeparse import TIME_ARG_HELP, format_ts, local_tz_label, resolve_range
 from ._util import ACCOUNT_PROP, clip_text, int_arg, parse_ref
@@ -33,7 +46,27 @@ RENDER_TYPES = [
 # --------------------------------------------------------------------------- backend calls
 
 
+def check_message_in_chat(username: str, message_id: str) -> None:
+    """Refuse a message id that names another chat's table.
+
+    A message id is `<db>:<table>:<local id>`, and the table is `Msg_<md5(chat
+    username)>`. The backend reads the table named in the id, so without this
+    check a ref like `[[msg:<chat A>|<db>:Msg_<md5(B)>:<n>]]` would return chat
+    B's message under chat A's name, and the assistant's per-conversation scope
+    (which checks the chat in the ref) would not see it. Locally added messages
+    (`local:...`) are looked up per chat by the backend.
+    """
+
+    if str(message_id).startswith("local:"):
+        return
+    parts = str(message_id).split(":", 2)
+    table = parts[1].strip().lower() if len(parts) == 3 else ""
+    if table and hashlib.md5(str(username).encode("utf-8")).hexdigest() not in table:
+        raise ToolError("That message id does not belong to the chat in the ref. Pass the [[msg:...]] tag exactly as a tool returned it.")
+
+
 async def _around(context: ToolContext, username: str, account: Optional[str], anchor_id: str, before: int, after: int):
+    check_message_in_chat(username, anchor_id)
     data = await context.api.get(
         "/api/chat/messages/around",
         {"account": account, "username": username, "anchor_id": anchor_id, "before": before, "after": after},
@@ -423,9 +456,10 @@ async def get_message_context(context: ToolContext, arguments: dict[str, Any]) -
     name="wechat_get_message",
     title="One message in full",
     description=(
-        "Full details of one message by citation tag: every parsed field, the complete text, link URL, file "
-        "name/size, transfer details, voice transcript, and for forwarded chat histories the full list of "
-        "forwarded messages. Use wechat_get_image for picture content."
+        "Full details of one message by citation tag: every parsed field, the complete text, the quoted message "
+        "in full, link URL, file name/size, a video's length and size, transfer details, voice transcript, and "
+        "for forwarded chat histories the numbered list of forwarded messages (#1, #2, ...). Use wechat_get_image "
+        "for picture content and wechat_read_file for a file's text."
     ),
     input_schema={
         "type": "object",
@@ -444,24 +478,125 @@ async def get_message(context: ToolContext, arguments: dict[str, Any]) -> ToolRe
         raise ToolError("Message not found for that ref.")
     m = messages[index]
     chat = await chat_for_username(context, username, account=account)
+    render_type = str(m.get("renderType") or "")
     lines = [
         f"Chat: {chat.describe()}",
         f"Time: {format_ts(m.get('createTime'), seconds=True)} ({local_tz_label()})",
         f"Sender: {'Me' if m.get('isSent') else (m.get('senderDisplayName') or m.get('senderUsername') or '?')}"
         f" (username={m.get('senderUsername') or ''})",
-        f"Type: {m.get('renderType')}",
+        f"Type: {render_type}",
         f"Rendered: {render_content(m)}",
         f"Ref: {message_ref(username, message_id)}",
     ]
     full_text = str(m.get("content") or "")
     if full_text and len(full_text) > 200:
         lines.append("Full text:\n" + full_text[:20000])
-    records = record_items_full(str(m.get("recordItem") or "")) if m.get("renderType") == "chatHistory" else []
+    quoted = str(m.get("quoteContent") or "").strip()
+    if render_type == "quote" and len(quoted) > MAX_QUOTE_CHARS and str(m.get("quoteType") or "") not in QUOTE_MEDIA_TYPES:
+        lines.append(f"Quoted message in full ({one_line(m.get('quoteTitle') or 'a message', 40)}):\n" + quoted[:QUOTE_FULL_CHARS])
+    video: dict[str, Any] = {}
+    if render_type == "video":
+        video = await video_meta(context, username, str(m.get("id") or message_id), account)
+        described = describe_video(video)
+        lines.append(f"Video: {described or 'length unknown'}. wechat_get_image shows its cover.")
+    elif render_type == "file":
+        lines.append("Read the file's text with wechat_read_file (text, PDF, Word, Excel and PowerPoint files).")
+    records = record_items_full(str(m.get("recordItem") or "")) if render_type == "chatHistory" else []
     if records:
         lines.append(f"Forwarded messages ({len(records)}):")
-        for r in records:
-            lines.append(f"  {r['time']} {r['sender']}: {r['text'][:500]}")
+        media = False
+        for number, r in enumerate(records, start=1):
+            lines.append(f"  #{number} {r['time']} {r['sender']}: {_record_item_text(r)}")
+            media = media or r["kind"] in {"image", "video", "sticker", "file"}
+        if media:
+            lines.append(
+                "Pictures, video covers and stickers of these items: wechat_get_image with this ref and item=<#>; "
+                "files: wechat_read_file with this ref and item=<#>."
+            )
     structured = {"chat": chat.to_dict(), "message": compact_item(m, drop={"recordItem"})}
+    if video:
+        structured["video"] = video
     if records:
-        structured["forwarded"] = records
+        structured["forwarded"] = [{k: v for k, v in r.items() if k not in _RECORD_ID_FIELDS} for r in records]
     return ToolResult(text=clip_text("\n".join(lines)), structured=structured)
+
+
+QUOTE_FULL_CHARS = 4000
+_RECORD_ID_FIELDS = {"fullmd5", "thumbfullmd5", "md5", "fromnewmsgid", "srcMsgCreateTime"}
+_RAW_MESSAGE_ID_RE = re.compile(r"^[A-Za-z0-9_\-]{1,64}:[A-Za-z0-9_]{1,80}:\d{1,12}$")
+_ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
+
+
+def _record_item_text(r: dict[str, Any]) -> str:
+    kind = r.get("kind")
+    if kind == "file":
+        size = human_size(r.get("size"))
+        return f"[file: {one_line(r.get('title') or r.get('text') or '?', 160)}{', ' + size if size else ''}]"
+    if kind == "video":
+        seconds = _int(r.get("duration"))
+        return f"[video{f' {seconds}s' if seconds else ''}]"
+    if kind in {"image", "sticker"}:
+        return f"[{'picture' if kind == 'image' else 'sticker'}]"
+    return one_line(r.get("text") or "", 500)
+
+
+def _int(value: Any) -> int:
+    try:
+        return int(str(value or "").strip() or 0)
+    except ValueError:
+        return 0
+
+
+def _raw_xml(value: Any) -> str:
+    """Message XML from a /api/chat/messages/raw column (text, or hex of a zstd frame)."""
+
+    text = str(value or "")
+    if "<" in text:
+        return text
+    text = text.removeprefix("0x")  # the raw route writes binary columns as `0x<hex>`
+    if not re.fullmatch(r"(?:[0-9a-fA-F]{2})+", text):
+        return ""
+    data = bytes.fromhex(text)
+    if data.startswith(_ZSTD_MAGIC):
+        try:
+            import zstandard
+
+            data = zstandard.ZstdDecompressor().decompress(data, max_output_size=1024 * 1024)
+        except Exception:
+            return ""
+    return data.decode("utf-8", errors="replace")
+
+
+async def video_meta(context: ToolContext, username: str, message_id: str, account: Optional[str]) -> dict[str, int]:
+    """Duration (seconds) and size (bytes) WeChat stored for a video message; {} when unknown.
+
+    `message_id` must be the id the backend returned for that message (the raw
+    route opens the database the id names).
+    """
+
+    if not _RAW_MESSAGE_ID_RE.match(str(message_id or "")):
+        return {}
+    check_message_in_chat(username, message_id)
+    try:
+        data = await context.api.get("/api/chat/messages/raw", {"account": account, "username": username, "message_id": message_id})
+    except InternalApiError:
+        return {}
+    row = dict(data.get("row") or {})
+    xml = _raw_xml(row.get("message_content")) or _raw_xml(row.get("compress_content"))
+    meta: dict[str, int] = {}
+    for key, attr in (("seconds", "playlength"), ("bytes", "length")):
+        match = re.search(rf'\b{attr}\s*=\s*"(\d+)"', xml)
+        if match and int(match.group(1)) > 0:
+            meta[key] = int(match.group(1))
+    return meta
+
+
+def describe_video(meta: dict[str, Any]) -> str:
+    seconds = _int(meta.get("seconds"))
+    parts = []
+    if seconds:
+        parts.append(f"{seconds // 60}:{seconds % 60:02d} long")
+    size = human_size(meta.get("bytes"))
+    if size:
+        parts.append(size)
+    return ", ".join(parts)
