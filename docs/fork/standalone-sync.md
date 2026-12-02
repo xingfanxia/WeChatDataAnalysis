@@ -70,6 +70,8 @@
 
 状态里的 `retention`：`enabled`、`archivedRows`、`archivedTables`、`droppedTables`、`historyRows`、`archiveFiles`、`retainedSessions`。
 
+在真实使用中观察到的（2026-12-02，后台服务运行期间）：微信里发生了 3 次撤回（16:36、17:21、19:06），3 条都留下了改写前的版本（`fork_message_history` 3 行，`fork_archive_log` 3 条 `edit`），`/api/chat/messages` 在这 3 条撤回提示上返回 `revokedOriginal`；服务开始同步之前的撤回没有原文。这段时间微信里没有发生删除，所以删除消息、清空聊天、删除会话三条路径仍然只在克隆上模拟过。
+
 `WECHAT_TOOL_STANDALONE_RETAIN=0` 关闭：输出库按微信当前数据，不再往归档里加东西，已有的归档文件原样留着（不想要就手动删）。联系人、头像等其他库始终以微信当前数据为准。
 
 ## 搜索索引跟随同步
