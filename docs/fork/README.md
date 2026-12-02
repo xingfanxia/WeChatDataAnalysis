@@ -15,6 +15,7 @@
 | [agent-skill.md](agent-skill.md) | 给 AI agent 的使用指南（MCP 资源和提示词提供的就是它） |
 | [ai-assistant.md](ai-assistant.md) | 内置 AI 助手：服务商配置、哪些内容会离开本机、出处、任务 |
 | [semantic-search.md](semantic-search.md) | 本地语义搜索：模型、索引、成本 |
+| [voice-transcription.md](voice-transcription.md) | 语音转文字：Apple GPU 模型、各模型实测对比、给服务装依赖、跑完积压语音、换模型时的缓存 |
 | [insights.md](insights.md) | 联系人和群的整理、排行、变化、通话、朋友圈互动 |
 | [exports.md](exports.md) | 导出在独立模式下的行为（不封签） |
 | [local-edits.md](local-edits.md) | 撤回消息的原文显示、只在本应用生效的修改/隐藏/备注/补录，以及写回微信的副本实验 |

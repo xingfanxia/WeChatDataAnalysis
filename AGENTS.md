@@ -38,6 +38,7 @@ Fork code lives in new modules so upstream merges stay small:
 | `src/wechat_decrypt_tool/insights/` | contact/group activity index, triage queries, list snapshots |
 | `src/wechat_decrypt_tool/local_edits/`, `routers/local_edits.py` | revoked originals and the fork-only edit overlay (UI only, no agent tool may change it); never writes to WeChat (`docs/fork/local-edits.md`) |
 | `src/wechat_decrypt_tool/standalone_export/` | unsealed exports: fork-written export styles and HTML viewer script |
+| `src/wechat_decrypt_tool/asr_apple.py`, `frontend/lib/voice-devices.js` | voice transcription on the Apple GPU (MLX) and the `metal` device in the UI (`docs/fork/voice-transcription.md`) |
 | `src/wechat_decrypt_tool/safe_fetch.py` | the only way backend code may fetch a URL that came from message data or a query parameter |
 | `frontend/pages/ai.vue`, `frontend/components/ai/` | AI assistant UI |
 | `desktop/src/fork-standalone.cjs`, `desktop/electron-builder.fork.cjs` | desktop shell in standalone mode (own identity, no native core/updater) and its build config |
@@ -51,7 +52,7 @@ not rewrites.
 
 ## Working here
 
-- Backend: `uv sync --no-editable`, then `WECHAT_TOOL_PORT=<port> uv run --no-sync main.py`.
+- Backend: `uv sync --no-editable` (add `--extra voice-transcription --extra voice-transcription-apple` for voice transcription), then `WECHAT_TOOL_PORT=<port> uv run --no-sync main.py`.
   Port `10392` belongs to the installed wuuud app; use another one.
   A backend started on the repo's `output/` becomes the syncing backend for it (it mirrors
   WeChat's live databases, archives deletions and maintains the search index). For a
