@@ -301,3 +301,18 @@ def _fork_upstream_mode(request: pytest.FixtureRequest, monkeypatch: pytest.Monk
         module = importlib.import_module(marker.args[0])
         monkeypatch.setattr(module, "is_standalone", lambda: False)
     yield
+
+
+@pytest.fixture(autouse=True)
+def _fork_isolated_key_store(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch):
+    """Keep every test away from the checkout's real `output/account_keys.json`.
+
+    `key_store._KEY_STORE_PATH` is fixed when the module is first imported, usually before a
+    test points WECHAT_TOOL_DATA_DIR at its own directory. In a checkout that holds real data
+    the store then names the real account, which sorts first and becomes the default account
+    of a synthetic world. A test that wants a key store sets this path itself.
+    """
+    from wechat_decrypt_tool import key_store
+
+    monkeypatch.setattr(key_store, "_KEY_STORE_PATH", tmp_path_factory.mktemp("key-store") / "account_keys.json")
+    yield

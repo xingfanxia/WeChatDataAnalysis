@@ -150,7 +150,7 @@ _RECORD_BINDING_FIELDS = {"fullmd5", "thumbfullmd5", "md5", "emoticonmd5", "emoj
 _JS_WHITESPACE = ("\t\n\x0b\x0c\r              "
                   "    　﻿")
 _FRONTEND_CONTROL_RE = re.compile(r"[\u0000-\u0008\u000B\u000C\u000E-\u001F]")
-_FRONTEND_AMP_RE = re.compile(r"&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[\da-fA-F]+;)")
+_FRONTEND_AMP_RE = re.compile(r"&(?!amp;|lt;|gt;|quot;|apos;|#[0-9]+;|#x[0-9a-fA-F]+;)")
 
 
 def _js_trim(value: str) -> str:
@@ -350,9 +350,10 @@ def _window_list_check(root: _Node, chosen: Optional[_Node]) -> None:
 
 
 _MEDIA_PLACEHOLDERS = {"video": "[视频]", "voice": "[语音]", "emoji": "[表情]", "image": "[图片]"}
-_JS_DECIMAL_RE = re.compile(r"[+-]?(?:(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|Infinity)")
+# ASCII digits only: JavaScript's \d, Number() and parseInt() do not accept other decimal digits.
+_JS_DECIMAL_RE = re.compile(r"[+-]?(?:(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|Infinity)")
 _JS_NON_DECIMAL_RE = re.compile(r"0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+")
-_JS_LEADING_INT_RE = re.compile(r"[+-]?\d+")
+_JS_LEADING_INT_RE = re.compile(r"[+-]?[0-9]+")
 _MAX_SHOWN_SECONDS = 10**9  # longer values are not returned (the window would print them; nothing real is this long)
 
 

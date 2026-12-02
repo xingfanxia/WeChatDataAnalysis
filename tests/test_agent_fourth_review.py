@@ -54,6 +54,11 @@ class World:
         monkeypatch.setenv("WECHAT_TOOL_DATA_DIR", str(tmp / "data"))
         monkeypatch.delenv("WECHAT_TOOL_OUTPUT_DIR", raising=False)
         monkeypatch.delenv("WECHAT_TOOL_STANDALONE", raising=False)
+        # As in the running service: the synced sqlite is the source and the native core is never
+        # tried. Without this the outcome depends on what native-core artefacts the checkout holds.
+        from wechat_decrypt_tool.standalone_sync import runtime as sync_runtime
+
+        monkeypatch.setattr(sync_runtime, "_active", True)
         self.acct = build_account(tmp / "data" / "output", NOW)
         self.wx = tmp / "xwechat_files" / SELF
         (self.wx / "msg" / "file").mkdir(parents=True)

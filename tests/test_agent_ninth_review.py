@@ -16,6 +16,7 @@ from test_agent_fourth_review import World, history_message, world  # noqa: F401
 @pytest.mark.parametrize("duration,seconds", [
     ("5000", 5), ("1499", 1), ("1500", 2), ("7", 1), ("2500.9", 3), (" 5e3 ", 5), ("0x1388", 5),
     ("0", None), ("-5", None), ("", None), ("abc", None), ("5000ms", None), ("Infinity", None),
+    ("５０００", None),  # full-width digits: JavaScript's Number() does not read them
 ])
 def test_voice_length_is_milliseconds_shown_as_whole_seconds(duration, seconds):
     from wechat_decrypt_tool.agent_api.render import window_presentation, window_record
@@ -28,6 +29,7 @@ def test_voice_length_is_milliseconds_shown_as_whole_seconds(duration, seconds):
 @pytest.mark.parametrize("duration,length", [
     ("42", "0:42"), ("125", "2:05"), ("3600", "60:00"), ("4.9", "0:04"), (" 61 ", "1:01"), ("+75", "1:15"),
     ("42abc", "0:42"), ("abc", None), ("-5", None), ("0", None), ("", None),
+    ("４２", None),  # full-width digits: JavaScript's parseInt() does not read them
 ])
 def test_video_length_is_seconds_shown_as_minutes_and_seconds(duration, length):
     from wechat_decrypt_tool.agent_api.render import window_presentation, window_record

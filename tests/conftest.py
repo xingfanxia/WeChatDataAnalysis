@@ -14,6 +14,7 @@ if str(SRC) not in sys.path:
 
 # Fork: tests that cannot run without upstream's closed components, and why.
 from fork_test_policy import (  # noqa: E402,F401
+    _fork_isolated_key_store,
     _fork_upstream_mode,
     pytest_collection_modifyitems,
     pytest_configure,
