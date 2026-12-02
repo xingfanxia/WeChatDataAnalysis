@@ -1749,6 +1749,8 @@ function getTrayIconPath() {
 
 function showMainWindow() {
   if (!mainWindow || mainWindow.isDestroyed()) return false;
+  // fork: hidden-window check (see createMainWindow); never show or focus.
+  if (process.env.WDA_FORK_HIDDEN_WINDOW === "1") return true;
   try {
     mainWindow.setSkipTaskbar(false);
   } catch {}
@@ -2488,6 +2490,9 @@ function createMainWindow() {
       ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 12, y: 9 } }
       : { titleBarStyle: "hidden", titleBarOverlay: getTitleBarOverlayOptions("light") }),
     backgroundColor: "#EDEDED",
+    // fork: lets the packaged window be checked over the DevTools protocol without
+    // putting it on screen (docs/fork/running.md).
+    ...(process.env.WDA_FORK_HIDDEN_WINDOW === "1" ? { show: false } : {}),
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,

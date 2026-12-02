@@ -108,6 +108,7 @@ tools/fork/build-desktop.sh --app-only    # 只重打应用，复用 desktop/res
   - Apple GPU 语音模型：打包版不含 `voice-transcription-apple`，模型列表里标为不可用，选它返回 400 并提示「打包版应用不含 Apple GPU 运行组件，请选择 CPU 模型」，不崩溃；它只在后台服务（源码运行）里可用。
   - 语义搜索：打包版没有 PyTorch，自动选 CPU 模型（a8m）。用 GPU 模型建的索引不能查：状态接口报 `modelMatches: false` 和原因，`wechat_semantic_search` 返回「索引由另一个模型建立，请重建」的说明，`/query` 返回 409 `index_model_mismatch`。在打包版里用语义搜索要先重建索引（CPU 上约 1 小时，见 [semantic-search.md](semantic-search.md)）。
   - AI 助手：用本机的 OpenAI 兼容假服务跑了一轮，工具调用、流式事件和出处都正常。
+  - 应用窗口（同日，按当时的代码重新打包）：用空数据目录在后台启动打包好的应用（`open -g -n <应用> --env WDA_FORK_HIDDEN_WINDOW=1 --env WECHAT_TOOL_PORT=10461 --env WDA_FORK_DATA_DIR=<空目录> --args --remote-debugging-port=9339`），经 DevTools 协议确认：应用自己启动了后端，窗口加载了 `http://127.0.0.1:10461/`（页面加载完成、preload 桥存在、从窗口内请求 `/api/health` 返回 200），退出应用后它的后端一起退出。`WDA_FORK_HIDDEN_WINDOW=1` 是为这种检查加的开关：窗口照常创建和加载，但不显示、不抢焦点。窗口真正显示在屏幕上的样子这次没有看。
   - 没有实测：真实服务商（Claude、OpenAI 等）在打包版里的对话；在打包版里重建语义索引；打包版自己做同步（这次关掉了）。
 
 ### 开发模式
