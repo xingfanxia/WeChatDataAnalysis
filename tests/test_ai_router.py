@@ -148,10 +148,21 @@ def test_connection_test_offers_a_tool(client, monkeypatch):
 
     def fake_build(provider, key, model):
         fakes.append(FakeClient([step(text="OK")]))
+        fakes[-1].wire = "responses"
         return fakes[-1]
 
     monkeypatch.setattr(ai_router, "build_client", fake_build)
     result = client.post(f"/api/ai/settings/providers/{provider['id']}/test", json={}).json()
-    assert result["ok"] is True and result["reply"] == "OK"
+    assert result["ok"] is True and result["reply"] == "OK" and result["api"] == "responses"
     call = fakes[0].calls[0]
     assert call["allow_tools"] is True and list(call["tools"]) == ["connectivity_probe"]
+
+
+def test_openai_endpoint_type_round_trips_through_the_api(client):
+    created = client.post("/api/ai/settings/providers", json={
+        "kind": "openai", "base_url": "https://api.openai.com/v1", "models": ["m"], "api_key": FAKE_KEY,
+    }).json()["provider"]
+    assert created["openai_api"] == "" and created["openai_api_effective"] == "responses"
+    updated = client.put(f"/api/ai/settings/providers/{created['id']}", json={"openai_api": "chat"}).json()["provider"]
+    assert updated["openai_api"] == "chat" and updated["openai_api_effective"] == "chat" and updated["has_key"] is True
+    assert client.put(f"/api/ai/settings/providers/{created['id']}", json={"openai_api": "bogus"}).status_code == 400

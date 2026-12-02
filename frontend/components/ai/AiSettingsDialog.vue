@@ -90,6 +90,12 @@
               <UiSelect v-model="form.default_model" :options="form.models.map((m) => ({ value: m, label: modelLabel(m) }))" label="默认模型" placeholder="先添加模型" />
             </div>
 
+            <div v-if="form.kind === 'openai'" class="ai-field">
+              <span class="ai-field-label">接口类型</span>
+              <UiSelect v-model="form.openai_api" :options="apiOptions" label="接口类型" />
+              <span class="ai-field-hint">{{ apiHint }}</span>
+            </div>
+
             <template v-if="form.kind === 'anthropic'">
               <div class="ai-field">
                 <span class="ai-field-label">思考深度（effort）</span>
@@ -145,6 +151,17 @@ const effortOptions = [
   { value: 'xhigh', label: 'xhigh', description: '复杂的多步查询' },
   { value: 'max', label: 'max', description: '最仔细，最慢' }
 ]
+const API_LABELS = { chat: 'Chat Completions', responses: 'Responses' }
+const apiOptions = [
+  { value: '', label: '自动', description: '官方 OpenAI 地址用 Responses，其他地址用 Chat Completions' },
+  { value: 'chat', label: API_LABELS.chat, description: '/chat/completions，兼容服务大多只支持这个' },
+  { value: 'responses', label: API_LABELS.responses, description: '/responses，OpenAI 的新模型调用工具需要它' }
+]
+const apiHint = computed(() => {
+  const saved = original.value
+  const current = saved && !baseUrlChanged.value && form.value.openai_api === (saved.openai_api || '') ? API_LABELS[saved.openai_api_effective] : ''
+  return `${current ? `当前使用 ${current}。` : ''}OpenAI 的新模型（如 gpt-6 系列）只能在 Responses 接口上调用工具。`
+})
 const presetLabels = computed(() => Object.fromEntries((ai.settings?.presets?.anthropic?.models || []).map((m) => [m.id, m.label])))
 const modelLabel = (model) => presetLabels.value[model] || model
 const hasSavedKey = computed(() => !!original.value?.has_key)
@@ -152,12 +169,12 @@ const baseUrlChanged = computed(() => !!original.value && form.value && original
 const keyPlaceholder = computed(() => (hasSavedKey.value ? `已保存 ${original.value.key_masked}` : '粘贴 API Key'))
 
 const blank = (kind) => (kind === 'anthropic'
-  ? { kind, name: 'Claude', base_url: ai.settings?.presets?.anthropic?.base_url || 'https://api.anthropic.com', models: (ai.settings?.presets?.anthropic?.models || []).map((m) => m.id), default_model: ai.settings?.presets?.anthropic?.models?.[0]?.id || '', effort: '', refusal_fallback: true, api_key: '' }
-  : { kind, name: '', base_url: '', models: [], default_model: '', effort: '', refusal_fallback: false, api_key: '' })
+  ? { kind, name: 'Claude', base_url: ai.settings?.presets?.anthropic?.base_url || 'https://api.anthropic.com', models: (ai.settings?.presets?.anthropic?.models || []).map((m) => m.id), default_model: ai.settings?.presets?.anthropic?.models?.[0]?.id || '', effort: '', refusal_fallback: true, openai_api: '', api_key: '' }
+  : { kind, name: '', base_url: '', models: [], default_model: '', effort: '', refusal_fallback: false, openai_api: '', api_key: '' })
 
 const edit = (provider) => {
   original.value = provider
-  form.value = { ...provider, models: [...provider.models], api_key: '' }
+  form.value = { ...provider, models: [...provider.models], openai_api: provider.openai_api || '', api_key: '' }
   fetched.value = []
   fetchError.value = ''
   message.value = null
@@ -192,8 +209,8 @@ const removeModel = (model) => {
 const save = async () => {
   saving.value = true
   message.value = null
-  const { id, kind, name, base_url, models, default_model, effort, refusal_fallback, api_key } = form.value
-  const body = { kind, name, base_url, models, default_model, effort, refusal_fallback }
+  const { id, kind, name, base_url, models, default_model, effort, refusal_fallback, openai_api, api_key } = form.value
+  const body = { kind, name, base_url, models, default_model, effort, refusal_fallback, openai_api }
   if (api_key.trim()) body.api_key = api_key.trim()
   try {
     const result = ai.applySettings(id ? await ai.api.updateProvider(id, body) : await ai.api.createProvider(body))
@@ -212,7 +229,7 @@ const test = async () => {
   try {
     const result = await ai.api.testProvider(form.value.id, form.value.default_model || undefined)
     message.value = result.ok
-      ? { tone: 'ok', text: `连接正常：${result.model}，用时 ${(result.elapsed_ms / 1000).toFixed(1)} 秒。` }
+      ? { tone: 'ok', text: `连接正常：${result.model}${API_LABELS[result.api] ? `（${API_LABELS[result.api]} 接口）` : ''}，用时 ${(result.elapsed_ms / 1000).toFixed(1)} 秒。` }
       : { tone: 'error', text: result.error || '连接失败。' }
   } catch (error) {
     message.value = { tone: 'error', text: error.message }

@@ -85,7 +85,7 @@ async def get_settings() -> dict[str, Any]:
 
 
 def _provider_fields(body: dict[str, Any]) -> dict[str, Any]:
-    keys = ("name", "kind", "base_url", "models", "default_model", "effort", "refusal_fallback")
+    keys = ("name", "kind", "base_url", "models", "default_model", "effort", "refusal_fallback", "openai_api")
     return {k: body[k] for k in keys if k in body}
 
 
@@ -142,6 +142,8 @@ async def test_provider(provider_id: str, body: Optional[dict[str, Any]] = Body(
         client = build_client(provider, key, (body or {}).get("model"))
     except (SettingsError, LLMError) as exc:
         return {"ok": False, "error": str(exc)}
+    # Which OpenAI endpoint is used ("chat" / "responses"; empty for Claude).
+    api = getattr(client, "wire", "")
     started = time.monotonic()
     text = ""
     try:
@@ -154,8 +156,8 @@ async def test_provider(provider_id: str, body: Optional[dict[str, Any]] = Body(
             if event.kind == "text":
                 text += event.text
     except LLMError as exc:
-        return {"ok": False, "error": str(exc), "model": client.model}
-    return {"ok": True, "model": client.model, "elapsed_ms": int((time.monotonic() - started) * 1000), "reply": text[:40]}
+        return {"ok": False, "error": str(exc), "model": client.model, "api": api}
+    return {"ok": True, "model": client.model, "api": api, "elapsed_ms": int((time.monotonic() - started) * 1000), "reply": text[:40]}
 
 
 @router.post("/settings/providers/{provider_id}/models", summary="从服务商获取模型列表")
