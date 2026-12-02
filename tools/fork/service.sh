@@ -63,6 +63,7 @@ SYNC_HINT="uv sync --no-editable --extra semantic-search-gpu"
 # semantic-search-gpu extra is installed; otherwise it falls back to the CPU model
 # (docs/fork/semantic-search.md). Checked without importing torch.
 semantic_runtime() {
+  [[ "${WECHAT_TOOL_SEMANTIC_MODEL:-auto}" != "cpu" ]] || { echo "CPU model (WECHAT_TOOL_SEMANTIC_MODEL=cpu)"; return; }
   [[ "$(uname -s)/$(uname -m)" == "Darwin/arm64" ]] || { echo "CPU model (not Apple Silicon)"; return; }
   if "$PYTHON" -c 'import importlib.util as u, sys; sys.exit(0 if u.find_spec("torch") and u.find_spec("transformers") else 1)' 2>/dev/null; then
     echo "GPU model (semantic-search-gpu installed)"

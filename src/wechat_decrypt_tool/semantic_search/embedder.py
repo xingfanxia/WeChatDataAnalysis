@@ -131,7 +131,7 @@ class OnnxEmbedder:
 
 
 def torch_device() -> Optional[str]:
-    """"mps" when PyTorch is installed and can use the Apple GPU, else None. Imports torch."""
+    """Return "mps" when PyTorch can use the Apple GPU, else None. Imports torch."""
 
     import torch
 

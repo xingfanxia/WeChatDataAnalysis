@@ -281,7 +281,9 @@ def use_embedder(
     spec = spec or active_model()
     if not is_downloaded(spec):
         raise FileNotFoundError("Semantic search model is not downloaded.")
-    key = (spec.key, int(threads or default_threads()))
+    # The GPU model computes on the GPU; threads only touch tokenisation, so one worker
+    # (one copy of the model in GPU memory) serves every thread count.
+    key = (spec.key, default_threads() if spec.runtime == "torch" else int(threads or default_threads()))
     with _EMBEDDER_LOCK:
         embedder = _EMBEDDERS.get(key)
         if embedder is None:

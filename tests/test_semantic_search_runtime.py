@@ -62,6 +62,18 @@ def test_model_unloads_after_idle_and_reloads_on_next_use(fake_models):
     assert len(loads) == 2
 
 
+def test_gpu_model_uses_one_worker_for_any_thread_count(fake_models):
+    _, loads = fake_models
+    gpu = dataclasses.replace(models.CPU_MODEL, key="gpu-fake", runtime="torch")
+    with models.use_embedder(gpu, threads=4) as query_worker:
+        with models.use_embedder(gpu, threads=2, touch=False) as update_worker:  # auto-update
+            assert update_worker is query_worker
+    assert len(loads) == 1
+    with models.use_embedder(threads=4), models.use_embedder(threads=2):
+        pass
+    assert len(loads) == 3  # the CPU path still keys workers by thread count
+
+
 def test_a_held_lease_is_never_unloaded(fake_models):
     clock, _ = fake_models
     with models.use_embedder():
