@@ -11,13 +11,16 @@ Neutral messages:
 - `{"role": "tool", "results": [ToolResultMessage], "note": str}`
 
 Wire calls use `httpx` directly (no SDK dependency in this project):
-Anthropic `POST /v1/messages` (API version 2026-10-21) and OpenAI-compatible
-`POST /chat/completions`, both with `stream: true`.
+Anthropic `POST /v1/messages` (API version 2026-10-21), OpenAI-compatible
+`POST /chat/completions`, and OpenAI `POST /responses` (stateless,
+`store: false`), all with `stream: true`. `Provider.effective_openai_api()`
+picks between the two OpenAI endpoints.
 """
 
 from __future__ import annotations
 
 import asyncio
+import collections
 import json
 import time
 from dataclasses import dataclass, field
@@ -26,7 +29,7 @@ from typing import Any, AsyncIterator, Optional, Protocol
 import httpx
 
 from ..logging_config import get_logger
-from .settings import KIND_ANTHROPIC, ANTHROPIC_BASE_URL, Provider
+from .settings import KIND_ANTHROPIC, ANTHROPIC_BASE_URL, OPENAI_API_RESPONSES, Provider, is_official_openai
 
 logger = get_logger(__name__)
 
@@ -114,11 +117,13 @@ class LLMClient(Protocol):
 
 def _http_error(status: int, body: str) -> LLMError:
     detail = ""
+    code = ""
     try:
         data = json.loads(body)
         err = data.get("error") if isinstance(data, dict) else None
         if isinstance(err, dict):
             detail = str(err.get("message") or err.get("type") or "")
+            code = str(err.get("code") or "")
         elif isinstance(err, str):
             detail = err
         elif isinstance(data, dict):
@@ -128,14 +133,16 @@ def _http_error(status: int, body: str) -> LLMError:
     detail = detail.strip()[:300]
     if status in (401, 403):
         head = "API Key 无效或没有权限"
-    elif status == 404:
+    elif status == 404 or code == "model_not_found":
         head = "接口地址或模型不存在"
     elif status == 429:
         head = "请求太频繁或额度不足"
     elif status >= 500:
         head = "服务商暂时不可用"
+    elif status == 400 and "function tools" in detail.lower() and "/responses" in detail.lower():
+        # OpenAI's newer models refuse tools on /chat/completions (Responses only).
+        head = "这个模型在 Chat Completions 接口上不能调用工具，请在 AI 设置里把这个服务商的「接口类型」改为 Responses"
     elif status == 400 and "function tools" in detail.lower():
-        # OpenAI's newer models refuse tools on /chat/completions (Responses API only).
         head = "这个模型在该接口上不能调用工具，助手用不了它，请换一个模型"
     else:
         head = "请求被服务商拒绝"
@@ -396,6 +403,15 @@ class AnthropicClient(_BaseHttpClient):
 class OpenAICompatClient(_BaseHttpClient):
     """Any `/chat/completions` endpoint with function tools, streamed."""
 
+    wire = "chat"
+
+    def __init__(self, *, base_url: str, api_key: str, model: str, include_usage: bool = False,
+                 transport: Optional[httpx.AsyncBaseTransport] = None):
+        super().__init__(base_url=base_url, api_key=api_key, model=model, transport=transport)
+        # `stream_options.include_usage` adds a final usage chunk. Only sent where it
+        # is known to be accepted (OpenAI's own host); compatible services vary.
+        self.include_usage = include_usage
+
     def _headers(self) -> dict[str, str]:
         headers = {"content-type": "application/json"}
         if self.api_key:
@@ -502,6 +518,8 @@ class OpenAICompatClient(_BaseHttpClient):
                 for t in tools
             ]
             body["tool_choice"] = "auto" if allow_tools else "none"
+        if self.include_usage:
+            body["stream_options"] = {"include_usage": True}
         async for event in self._post_stream(f"{self.base_url}/chat/completions", self._headers(), body, cancel, self._parse):
             yield event
 
@@ -513,6 +531,140 @@ class OpenAICompatClient(_BaseHttpClient):
         data = response.json()
         items = data.get("data") if isinstance(data, dict) else data
         return [str(item.get("id")) for item in (items or []) if isinstance(item, dict) and item.get("id")]
+
+
+_RETRYABLE_CODES = {"server_error", "rate_limit_exceeded"}
+
+
+class OpenAIResponsesClient(OpenAICompatClient):
+    """OpenAI `POST /responses` with function tools, streamed, stateless (`store: false`).
+
+    Nothing is kept on the server between requests. Each tool round re-sends the
+    whole turn: earlier answers as plain messages, then this question's output
+    items echoed back unchanged and in their original order (reasoning items carry
+    their `encrypted_content`, messages their `phase`), then a
+    `function_call_output` per call. The prefix is never edited, only appended
+    to, so the provider can keep reasoning across tool calls.
+    """
+
+    wire = "responses"
+
+    @staticmethod
+    def _input(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        for message in messages:
+            role = message["role"]
+            if role == "user":
+                items.append({"role": "user", "content": message["text"]})
+            elif role == "assistant" and message.get("turn") is not None:
+                turn: AssistantTurn = message["turn"]
+                items.extend(turn.echo if isinstance(turn.echo, list) else [])
+            elif role == "assistant":
+                items.append({"role": "assistant", "phase": "final_answer", "content": message.get("text") or "…"})
+            elif role == "tool":
+                for result in message["results"]:
+                    items.append({"type": "function_call_output", "call_id": result.id, "output": result.content})
+                if message.get("note"):
+                    items.append({"role": "user", "content": message["note"]})
+        return items
+
+    def _body(self, system: str, messages: list[dict[str, Any]], tools: list[ToolDef], allow_tools: bool) -> dict[str, Any]:
+        body: dict[str, Any] = {
+            "model": self.model,
+            "instructions": system,
+            "input": self._input(messages),
+            "stream": True,
+            # Stateless: reasoning items then come back with `encrypted_content`.
+            "store": False,
+        }
+        if tools:
+            # `strict: false` keeps the registry schemas as written (optional
+            # parameters stay optional), the same as on /chat/completions.
+            body["tools"] = [
+                {"type": "function", "name": t.name, "description": t.description, "parameters": t.input_schema, "strict": False}
+                for t in tools
+            ]
+            body["tool_choice"] = "auto" if allow_tools else "none"
+        return body
+
+    @staticmethod
+    def _failure(err: Any) -> LLMError:
+        err = err if isinstance(err, dict) else {}
+        message = str(err.get("message") or err.get("code") or "未知错误")[:300]
+        return LLMError(f"服务商返回错误：{message}", retryable=str(err.get("code") or "") in _RETRYABLE_CODES)
+
+    async def _parse(self, response: httpx.Response, cancel: Optional[asyncio.Event]) -> AsyncIterator[LLMEvent]:
+        items: dict[int, dict[str, Any]] = {}
+        final: Optional[dict[str, Any]] = None
+        model = self.model
+        text_index: Optional[int] = None
+        async for event, data in _iter_sse(response, cancel):
+            try:
+                payload = json.loads(data)
+            except ValueError:
+                continue
+            kind = payload.get("type") or event
+            if kind in ("response.created", "response.in_progress"):
+                model = str((payload.get("response") or {}).get("model") or model)
+            elif kind in ("response.output_item.added", "response.output_item.done"):
+                index = int(payload.get("output_index", len(items)))
+                item = dict(payload.get("item") or {})
+                items[index] = item
+                if kind == "response.output_item.added" and item.get("type") == "function_call":
+                    yield LLMEvent("tool_call", tool_id=str(item.get("call_id") or ""), tool_name=str(item.get("name") or ""))
+            elif kind == "response.output_text.delta":
+                delta = str(payload.get("delta") or "")
+                if delta:
+                    index = payload.get("output_index")
+                    if text_index is not None and index != text_index:
+                        yield LLMEvent("text", text="\n\n")  # a second message item in the same turn
+                    text_index = index
+                    yield LLMEvent("text", text=delta)
+            elif kind in ("response.completed", "response.incomplete"):
+                final = payload.get("response") or {}
+            elif kind == "response.failed":
+                raise self._failure((payload.get("response") or {}).get("error"))
+            elif kind == "error":
+                raise self._failure(payload.get("error") if isinstance(payload.get("error"), dict) else payload)
+        if final is None:
+            raise LLMError("服务商的回复中途中断了。", retryable=True)
+
+        output = [dict(item) for item in final.get("output") or []] or [items[i] for i in sorted(items)]
+        model = str(final.get("model") or model)
+        texts: list[str] = []
+        refused = False
+        tool_calls: list[ToolCall] = []
+        for item in output:
+            if item.get("type") == "message":
+                parts = [p for p in item.get("content") or [] if isinstance(p, dict)]
+                text = "".join(str(p.get("text") or "") for p in parts if p.get("type") == "output_text")
+                if text:
+                    texts.append(text)
+                refused = refused or any(p.get("type") == "refusal" for p in parts)
+            elif item.get("type") == "function_call":
+                raw = str(item.get("arguments") or "")
+                arguments, error = _parse_arguments(raw)
+                tool_calls.append(ToolCall(str(item.get("call_id") or ""), str(item.get("name") or ""), arguments, error, raw))
+        if final.get("status") == "incomplete":
+            reason = str((final.get("incomplete_details") or {}).get("reason") or "")
+            stop_reason = "refusal" if reason == "content_filter" else "max_tokens"
+        elif refused:
+            stop_reason = "refusal"
+        else:
+            stop_reason = "tool_use" if tool_calls else "end_turn"
+        usage = {k: v for k, v in (final.get("usage") or {}).items() if isinstance(v, int)}
+        logger.info("[ai] responses turn status=%s items=%s", final.get("status"),
+                    dict(collections.Counter(str(i.get("type")) for i in output)))
+        yield LLMEvent(
+            "turn",
+            turn=AssistantTurn(text="\n\n".join(texts), tool_calls=tool_calls, stop_reason=stop_reason, echo=output,
+                               usage=usage, model=model),
+        )
+
+    async def stream_turn(self, *, system, messages, tools, allow_tools, cancel=None) -> AsyncIterator[LLMEvent]:
+        body = self._body(system, messages, tools, allow_tools)
+        async for event in self._post_stream(f"{self.base_url}/responses", self._headers(), body, cancel, self._parse):
+            yield event
 
 
 def build_client(provider: Provider, api_key: str, model: Optional[str] = None) -> AnthropicClient | OpenAICompatClient:
@@ -527,4 +679,7 @@ def build_client(provider: Provider, api_key: str, model: Optional[str] = None) 
             effort=provider.effort,
             refusal_fallback=provider.refusal_fallback,
         )
-    return OpenAICompatClient(base_url=provider.base_url, api_key=api_key, model=chosen)
+    if provider.effective_openai_api() == OPENAI_API_RESPONSES:
+        return OpenAIResponsesClient(base_url=provider.base_url, api_key=api_key, model=chosen)
+    return OpenAICompatClient(base_url=provider.base_url, api_key=api_key, model=chosen,
+                              include_usage=is_official_openai(provider.base_url))

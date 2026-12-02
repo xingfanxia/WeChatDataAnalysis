@@ -15,6 +15,7 @@ import threading
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 from ..app_paths import get_output_dir
 
@@ -22,8 +23,16 @@ KIND_ANTHROPIC = "anthropic"
 KIND_OPENAI = "openai"
 KINDS = (KIND_ANTHROPIC, KIND_OPENAI)
 EFFORTS = ("", "low", "medium", "high", "xhigh", "max")
+# Which endpoint an OpenAI-compatible provider is called on. "" = automatic:
+# Responses on OpenAI's own host (its newer models take function tools only
+# there), Chat Completions everywhere else (most compatible services have no
+# Responses endpoint).
+OPENAI_API_CHAT = "chat"
+OPENAI_API_RESPONSES = "responses"
+OPENAI_APIS = ("", OPENAI_API_CHAT, OPENAI_API_RESPONSES)
 
 ANTHROPIC_BASE_URL = "https://api.anthropic.com"
+OPENAI_HOST = "api.openai.com"
 
 # Claude model IDs checked against the claude-api skill (2026-12-02). The first
 # entry is the default for a new Anthropic provider.
@@ -99,6 +108,13 @@ def normalize_base_url(kind: str, base_url: str) -> str:
     return url
 
 
+def is_official_openai(base_url: str) -> bool:
+    try:
+        return (urlsplit(str(base_url or "")).hostname or "").lower() == OPENAI_HOST
+    except ValueError:
+        return False
+
+
 @dataclass
 class Provider:
     id: str
@@ -111,10 +127,19 @@ class Provider:
     effort: str = ""
     # Anthropic only: server-side refusal fallback on models that support it.
     refusal_fallback: bool = True
+    # OpenAI-compatible only: one of OPENAI_APIS ("" = automatic).
+    openai_api: str = ""
 
     def model_or_default(self, model: Optional[str]) -> str:
         chosen = str(model or "").strip()
         return chosen or self.default_model or (self.models[0] if self.models else "")
+
+    def effective_openai_api(self) -> str:
+        """The endpoint this OpenAI-compatible provider is called on."""
+
+        if self.openai_api:
+            return self.openai_api
+        return OPENAI_API_RESPONSES if is_official_openai(self.base_url) else OPENAI_API_CHAT
 
 
 class SettingsError(ValueError):
@@ -141,6 +166,9 @@ def _provider_from_dict(data: dict[str, Any]) -> Provider:
     effort = str(data.get("effort") or "").strip()
     if effort not in EFFORTS:
         raise SettingsError(f"不支持的 effort：{effort}")
+    openai_api = str(data.get("openai_api") or "").strip()
+    if openai_api not in OPENAI_APIS:
+        raise SettingsError(f"不支持的接口类型：{openai_api}")
     return Provider(
         id=str(data.get("id") or "").strip() or f"p_{secrets.token_hex(4)}",
         name=str(data.get("name") or "").strip() or ("Claude" if kind == KIND_ANTHROPIC else "OpenAI 兼容"),
@@ -150,6 +178,7 @@ def _provider_from_dict(data: dict[str, Any]) -> Provider:
         default_model=default_model or (models[0] if models else ""),
         effort=effort,
         refusal_fallback=bool(data.get("refusal_fallback", True)),
+        openai_api=openai_api if kind == KIND_OPENAI else "",
     )
 
 
@@ -244,6 +273,7 @@ class SettingsStore:
         data["has_key"] = bool(key)
         data["key_masked"] = mask_key(key)
         data["key_required"] = not _is_local_url(provider.base_url)
+        data["openai_api_effective"] = provider.effective_openai_api() if provider.kind == KIND_OPENAI else ""
         return data
 
     def public_settings(self) -> dict[str, Any]:

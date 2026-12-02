@@ -85,3 +85,26 @@ def test_rejects_bad_kind_and_effort(tmp_path):
         store.upsert({"kind": "unknown"})
     with pytest.raises(SettingsError):
         store.upsert({"kind": "anthropic", "effort": "ultra"})
+    with pytest.raises(SettingsError):
+        store.upsert({"kind": "openai", "base_url": "https://api.openai.com/v1", "openai_api": "assistants"})
+
+
+def test_openai_endpoint_choice(tmp_path):
+    store = SettingsStore(tmp_path)
+    official = store.upsert({"kind": "openai", "base_url": "https://api.openai.com/v1", "models": ["m"]}, api_key=FAKE_KEY)
+    third_party = store.upsert({"kind": "openai", "base_url": "https://api.deepseek.com/v1", "models": ["m"]}, api_key=FAKE_KEY)
+    public = {p["id"]: p for p in store.public_settings()["providers"]}
+    # Automatic: Responses on OpenAI's own host, Chat Completions elsewhere.
+    assert public[official.id]["openai_api"] == "" and public[official.id]["openai_api_effective"] == "responses"
+    assert public[third_party.id]["openai_api_effective"] == "chat"
+
+    store.upsert({"id": official.id, "openai_api": "chat"})
+    store.upsert({"id": third_party.id, "openai_api": "responses"})
+    assert store.get(official.id).effective_openai_api() == "chat"
+    assert store.get(third_party.id).effective_openai_api() == "responses"
+    assert store.api_key(official.id) == FAKE_KEY  # changing the endpoint type keeps the key
+    store.upsert({"id": official.id, "openai_api": ""})
+    assert store.get(official.id).effective_openai_api() == "responses"
+
+    claude = store.upsert({"kind": "anthropic", "openai_api": "responses"}, api_key=FAKE_KEY)
+    assert claude.openai_api == "" and store.public_provider(claude)["openai_api_effective"] == ""
