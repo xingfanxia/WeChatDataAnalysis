@@ -22,6 +22,7 @@ from ..render import (
     parse_record_document,
     project_displayed_record,
     record_from_message,
+    shown_item_text,
     render_content,
     render_messages,
 )
@@ -563,8 +564,11 @@ async def get_message(context: ToolContext, arguments: dict[str, Any]) -> ToolRe
         lines.append(f"Forwarded messages ({total}{more}):")
         media = False
         for number, r in enumerate(records, start=1):
+            # Only what the chat window shows for the item (`render.window_presentation`).
+            shown = r["shown"]
             mark = "" if confirmed or r["kind"] not in {"image", "video", "sticker", "file"} else " (cannot be confirmed)"
-            lines.append(f"  #{number} {r['time']} {r['sender']}: {_record_item_text(r)}{mark}")
+            head = f"  #{number}" + (f" {shown['time']}" if shown.get("time") else "") + (f" {shown['sender']}" if shown.get("sender") else "")
+            lines.append(f"{head}: {shown_item_text(r['kind'], shown)}{mark}")
             media = media or r["kind"] in {"image", "video", "sticker", "file"}
         if media and confirmed:
             lines.append(
@@ -575,30 +579,16 @@ async def get_message(context: ToolContext, arguments: dict[str, Any]) -> ToolRe
     if video:
         structured["video"] = video
     if records:
-        structured["forwarded"] = [{k: v for k, v in r.items() if k not in _RECORD_ID_FIELDS} for r in records]
+        structured["forwarded"] = [{"item": n, "kind": r["kind"], **r["shown"]} for n, r in enumerate(records, start=1)]
     return ToolResult(text=clip_text("\n".join(lines)), structured=structured)
 
 
 QUOTE_FULL_CHARS = 4000
-_RECORD_ID_FIELDS = {"fullmd5", "thumbfullmd5", "md5", "fromnewmsgid", "srcMsgCreateTime"}
 _RAW_MESSAGE_ID_RE = re.compile(r"^[A-Za-z0-9_\-]{1,64}:[A-Za-z0-9_]{1,80}:\d{1,12}$")
 _ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 RAW_XML_MAX_BYTES = 1024 * 1024  # cap of `_raw_xml`'s own decoding (hex bytes, zstd frames; plain text passes as is)
 # and of `_column_state` (every column read to bind a forwarded record: serialized size, then decoded size)
 _ZSTD_MAX_WINDOW = 1 << 21
-
-
-def _record_item_text(r: dict[str, Any]) -> str:
-    kind = r.get("kind")
-    if kind == "file":
-        size = human_size(r.get("size"))
-        return f"[file: {one_line(r.get('title') or r.get('text') or '?', 160)}{', ' + size if size else ''}]"
-    if kind == "video":
-        seconds = _int(r.get("duration"))
-        return f"[video{f' {seconds}s' if seconds else ''}]"
-    if kind in {"image", "sticker"}:
-        return f"[{'picture' if kind == 'image' else 'sticker'}]"
-    return one_line(r.get("text") or "", 500)
 
 
 def _int(value: Any) -> int:

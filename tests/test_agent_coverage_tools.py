@@ -435,10 +435,13 @@ def test_message_shows_full_quote_and_numbered_forwarded_items():
     assert "END-OF-QUOTE" in quote.text and "Quoted message in full" in quote.text
     history, _ = run("wechat_get_message", {"ref": message_ref(GROUP, api.history["id"])}, api)
     text = history.text
-    assert "#1 2026-11-20 10:00 Alice Fixture: forwarded text" in text
-    assert "#2 2026-11-20 10:01 Bob Fixture: [picture]" in text
-    assert "#3 2026-11-20 10:02 Bob Fixture: [file: minutes.txt, 40 B]" in text
-    assert "#4 2026-11-20 10:03 Alice Fixture: [video 42s]" in text
+    # As the chat window shows them: no sender names outside a group's history (no <isChatRoom>), a file
+    # with a checksum shown as a picture (so only "[file]"), media as placeholders.
+    assert "#1 2026-11-20 10:00: forwarded text" in text
+    assert "#2 2026-11-20 10:01: [picture]" in text
+    assert "#3 2026-11-20 10:02: [file]" in text
+    assert "#4 2026-11-20 10:03: [video 42s]" in text
+    assert "Bob Fixture" not in text and "40 B" not in text
     assert "item=<#>" in text
     assert "a" * 32 not in text  # identifiers stay internal
 

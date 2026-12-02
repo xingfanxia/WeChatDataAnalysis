@@ -117,7 +117,8 @@ def test_genuine_single_list_record_opens_and_lists_the_windows_values(world):
     result = world.call("wechat_read_file", {"ref": ref, "item": 2})
     assert not result.is_error and "belongs to item #2 only" in result.text, result.text[:300]
     listing = world.call("wechat_get_message", {"ref": ref})
-    assert "Carol: hello & welcome" in listing.text and "cannot be confirmed" not in listing.text, listing.text[-400:]
+    assert ": hello & welcome" in listing.text and "cannot be confirmed" not in listing.text, listing.text[-400:]
+    assert "Carol" not in listing.text  # not a group's history: the window shows no sender names
 
 
 # --------------------------------------------------------------------------- 3. over 200 items (first run on be646ae)
@@ -134,7 +135,7 @@ def test_records_over_200_items_open_their_first_200(world):
     beyond = world.call("wechat_read_file", {"ref": ref, "item": 201})
     assert beyond.is_error and "first 200 items" in beyond.text, beyond.text[:300]
     listing = world.call("wechat_get_message", {"ref": ref})
-    assert "Forwarded messages (201, the first 200 listed)" in listing.text and "#200 " in listing.text and "#201 " not in listing.text
+    assert "Forwarded messages (201, the first 200 listed)" in listing.text and "#200:" in listing.text and "#201" not in listing.text
 
 
 def test_sticker_md5_in_the_items_own_emojiitem_binds_like_the_window_reads_it(world):

@@ -204,7 +204,7 @@ def test_a_genuine_direct_checksum_reads_its_file_and_picture(world, compressed)
     file = world.call("wechat_read_file", {"ref": ref, "item": 2})
     assert not file.is_error and "belongs to item #2 only" in file.text
     listing = world.call("wechat_get_message", {"ref": ref})
-    assert "#1 " in listing.text and "#2 " in listing.text and "cannot be confirmed" not in listing.text
+    assert "#1" in listing.text and "#2" in listing.text and "cannot be confirmed" not in listing.text
 
 
 def test_message_listing_numbers_follow_the_stored_record(world):
@@ -215,7 +215,7 @@ def test_message_listing_numbers_follow_the_stored_record(world):
     ref = world.add(STORED_VARIANTS["nested record"](), compressed=True)
     listing = world.call("wechat_get_message", {"ref": ref})
     lines = [line for line in listing.text.splitlines() if line.strip().startswith("#")]
-    assert len(lines) == 2 and "b.txt" in lines[1], lines
+    assert len(lines) == 2 and lines[1].strip().startswith("#2"), lines
 
 
 @pytest.mark.parametrize("stored", [

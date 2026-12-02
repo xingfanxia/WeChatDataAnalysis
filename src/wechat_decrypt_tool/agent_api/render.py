@@ -75,12 +75,31 @@ def _record_items(record_xml: str, limit: int = 4) -> tuple[int, list[str]]:
 
     if not record_xml:
         return 0, []
-    count, items = parse_record(record_xml, limit)
+    count, items = project_displayed_record(record_xml, limit)
     lines = []
     for r in items:
-        who = r["sender"]
-        lines.append(f"{who}: {one_line(r['text'], 80)}" if who else one_line(r["text"], 80))
+        who, text = r["shown"].get("sender", ""), one_line(shown_item_text(r["kind"], r["shown"]), 80)
+        lines.append(f"{who}: {text}" if who else text)
     return count, lines
+
+
+_SHOWN_MEDIA_LABELS = {"image": "picture", "emoji": "sticker", "video": "video", "voice": "voice"}
+
+
+def shown_item_text(kind: str, shown: dict[str, str]) -> str:
+    """One line for a forwarded item, built only from what the chat window shows (`window_presentation`)."""
+
+    render = shown.get("renderType", "")
+    if kind == "file":  # the window shows a file's name only when it renders it as text (it may show a picture)
+        return f"[file: {one_line(shown.get('text', ''), 160)}]" if render == "text" else "[file]"
+    if render == "chatHistory":
+        return f"[chat history: {one_line(shown.get('title', ''), 120)}]" + (f" {one_line(shown['text'], 300)}" if shown.get("text") else "")
+    if render == "link":
+        return f"[link: {one_line(shown.get('title', ''), 160)}]" + (f" {one_line(shown['text'], 300)}" if shown.get("text") else "")
+    if render in _SHOWN_MEDIA_LABELS:
+        duration = shown.get("duration", "")
+        return f"[{_SHOWN_MEDIA_LABELS[render]}{f' {duration}s' if duration else ''}]"
+    return one_line(shown.get("text", ""), 500)
 
 
 _RECORD_IMAGE_FORMATS = {"jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif"}
@@ -157,6 +176,8 @@ def _dom(text: str) -> _Node:
         count["elements"] += 1
         if count["elements"] > RECORD_MAX_ELEMENTS or len(stack) > RECORD_MAX_DEPTH:
             raise RecordError("The forwarded chat history is too large or too deeply nested to read.")
+        if name == "parsererror":  # chat-history.js lists nothing for a document holding one
+            raise RecordError("The app cannot display this forwarded chat history (it holds a parsererror element).")
         node = _Node(name, attrs, stack[-1])
         stack[-1].children.append(node)
         stack.append(node)
@@ -168,13 +189,18 @@ def _dom(text: str) -> _Node:
         stack[-1].children.append(data)
 
     try:
-        parse_xml(text.encode("utf-8"), start=start, end=end, chars=chars, encoding="UTF-8")
+        # Namespaces refused: the browser matches qualified tag names, expat would expand them.
+        parse_xml(text.encode("utf-8"), start=start, end=end, chars=chars, encoding="UTF-8", refuse_namespaces=True)
     except Refused as exc:
-        raise RecordError("The app cannot display this forwarded chat history (not well-formed XML).") from exc
+        raise RecordError(f"The app cannot display this forwarded chat history ({_reason(exc)}).") from exc
     roots = [c for c in top.children if isinstance(c, _Node)]
     if len(roots) != 1:
         raise RecordError("The app cannot display this forwarded chat history.")
     return roots[0]
+
+
+def _reason(exc: Exception) -> str:
+    return "it declares an XML namespace" if "namespace" in str(exc) else "not well-formed XML"
 
 
 def _elements(node: _Node):
@@ -259,10 +285,11 @@ def _window_item(node: _Node) -> dict[str, str]:
         render = "emoji"
     else:
         render = "text"
-    title = ""
+    title = url = ""
     if render == "chatHistory":
         title, content = datatitle or content or "聊天记录", datadesc or ""
     elif render == "link":
+        url = link or re.sub(r"\s+", "", text("externurl"))
         title = datatitle or content or ""
         clean_desc = _js_trim(re.sub("[\u3164\u2800]", "", datadesc))
         clean_title = _js_trim(re.sub("[\u3164\u2800]", "", title))
@@ -271,14 +298,21 @@ def _window_item(node: _Node) -> dict[str, str]:
         "datatype": datatype, "sourcename": text("sourcename"), "sourcetime": text("sourcetime"), "datafmt": datafmt,
         "duration": text("duration"), "datasize": text("datasize"), "fullmd5": fullmd5, "thumbfullmd5": text("thumbfullmd5"),
         "md5": md5, "fromnewmsgid": text("fromnewmsgid"), "srcMsgCreateTime": text("srcMsgCreateTime"),
-        "renderType": render, "title": title, "content": content,
+        "renderType": render, "title": title, "content": content, "url": url,
         # read by the window but not in its output object; kept for the comparison with the stored record
         "datatitle": datatitle, "datadesc": datadesc,
     }
 
 
 def window_items(record_xml: str, limit: int = 200) -> tuple[int, list[dict[str, str]]]:
-    """(number of listed items, the first `limit`) exactly as the chat window lists a forwarded history.
+    """(number of listed items, the first `limit`) exactly as the chat window lists a forwarded history."""
+
+    count, items, _is_chat_room = window_record(record_xml, limit)
+    return count, items
+
+
+def window_record(record_xml: str, limit: int = 200) -> tuple[int, list[dict[str, str]], bool]:
+    """(number of listed items, the first `limit`, whether the window shows senders) for a forwarded history.
 
     Follows parseChatHistoryRecord: trimmed input; `&#x20;` -> space; control characters removed; an `&`
     that starts none of `&amp; &lt; &gt; &quot; &apos; &#N; &#xN;` becomes `&amp;` (inside CDATA too);
@@ -293,7 +327,7 @@ def window_items(record_xml: str, limit: int = 200) -> tuple[int, list[dict[str,
     if len(xml) > RECORD_XML_MAX_CHARS:
         raise RecordError("The forwarded chat history is too large to read.")
     if not xml:
-        return 0, []
+        return 0, [], False
     normalized = _FRONTEND_AMP_RE.sub("&amp;", _FRONTEND_CONTROL_RE.sub("", xml.replace("&#x20;", " ")))
     root = _dom(normalized)
     lists = [el for el in _elements(root) if el.name == "datalist"]
@@ -301,7 +335,8 @@ def window_items(record_xml: str, limit: int = 200) -> tuple[int, list[dict[str,
     _window_list_check(root, chosen)
     holder = chosen if chosen is not None else root
     nodes = [c for c in holder.children if isinstance(c, _Node) and c.name.lower() == "dataitem"]
-    return len(nodes), [_window_item(node) for node in nodes[:limit]]
+    is_chat_room = _get_text(root, "isChatRoom") == "1"
+    return len(nodes), [_window_item(node) for node in nodes[:limit]], is_chat_room
 
 
 def _window_list_check(root: _Node, chosen: Optional[_Node]) -> None:
@@ -313,17 +348,58 @@ def _window_list_check(root: _Node, chosen: Optional[_Node]) -> None:
         raise RecordError("The forwarded chat history's listed items are not its own top-level list.")
 
 
-def project_displayed_record(record_xml: str, limit: int = 200) -> tuple[int, list[dict[str, str]]]:
-    """The window's items (`window_items`) in the tools' item shape (`_record_item`): what is shown and what
-    the stored record is compared with. RecordError when the window would list nothing or is ambiguous."""
+_MEDIA_PLACEHOLDERS = {"video": "[视频]", "voice": "[语音]", "emoji": "[表情]", "image": "[图片]"}
 
-    count, listed = window_items(record_xml, limit)
-    return count, [_record_item({
-        "datatype": w["datatype"], "sourcename": w["sourcename"], "sourcetime": w["sourcetime"], "datatitle": w["datatitle"],
-        "datadesc": w["datadesc"], "datafmt": w["datafmt"], "duration": w["duration"], "datasize": w["datasize"],
-        "fullmd5": w["fullmd5"], "thumbfullmd5": w["thumbfullmd5"], "md5": w["md5"], "fromnewmsgid": w["fromnewmsgid"],
-        "srcMsgCreateTime": w["srcMsgCreateTime"],
-    }) for w in listed]
+
+def window_presentation(w: dict[str, str], is_chat_room: bool) -> dict[str, str]:
+    """What the chat window shows for one item (ChatHistoryFloatingWindows.vue after the record normaliser).
+
+    - every row: the time; the sender's name only in a group's history (`isChatRoom`);
+    - nested history: its title (else "聊天记录") and up to four non-empty lines of its description;
+    - link: its title (else its content, its url, "链接") and its content;
+    - picture, sticker, video, voice: the media, so only the placeholder here ([图片] [表情] [视频] [语音]),
+      plus the length of a video or voice message;
+    - anything else (text, files, locations, cards...): its content (the title, else the description).
+    Nothing else is returned to an agent; the raw fields stay private for binding and comparison.
+    """
+
+    render, content = w["renderType"], w["content"]
+    shown: dict[str, str] = {"renderType": render, "time": w["sourcetime"]}
+    if is_chat_room and w["sourcename"]:
+        shown["sender"] = w["sourcename"]
+    placeholder = _MEDIA_PLACEHOLDERS.get(render)
+    if render == "chatHistory":
+        shown["title"] = w["title"] or "聊天记录"
+        shown["text"] = "\n".join([line for line in (_js_trim(x) for x in re.split(r"\r?\n", _js_trim(content))) if line][:4])
+    elif render == "link":
+        shown["title"] = w["title"] or content or w["url"] or "链接"
+        shown["text"] = content
+    elif placeholder:
+        shown["text"] = placeholder
+        if render in {"video", "voice"} and w["duration"]:
+            shown["duration"] = w["duration"]
+    else:
+        shown["text"] = content
+    return shown
+
+
+def project_displayed_record(record_xml: str, limit: int = 200) -> tuple[int, list[dict[str, Any]]]:
+    """The window's items in the tools' item shape (`_record_item`, compared with the stored record) plus
+    `shown`: what the window shows for it (`window_presentation`), the only thing returned to an agent.
+    RecordError when the window would list nothing or is ambiguous."""
+
+    count, listed, is_chat_room = window_record(record_xml, limit)
+    items = []
+    for w in listed:
+        item: dict[str, Any] = _record_item({
+            "datatype": w["datatype"], "sourcename": w["sourcename"], "sourcetime": w["sourcetime"], "datatitle": w["datatitle"],
+            "datadesc": w["datadesc"], "datafmt": w["datafmt"], "duration": w["duration"], "datasize": w["datasize"],
+            "fullmd5": w["fullmd5"], "thumbfullmd5": w["thumbfullmd5"], "md5": w["md5"], "fromnewmsgid": w["fromnewmsgid"],
+            "srcMsgCreateTime": w["srcMsgCreateTime"],
+        })
+        item["shown"] = window_presentation(w, is_chat_room)
+        items.append(item)
+    return count, items
 
 
 def parse_record(record_xml: str, limit: int = 200) -> tuple[int, list[dict[str, str]]]:
@@ -349,6 +425,8 @@ def _parse_record_bytes(data: bytes, limit: int) -> tuple[int, list[dict[str, st
         lname = name.lower()
         if not path and lname != "recordinfo":
             raise RecordError("This is not a forwarded chat history.")
+        if name == "parsererror":  # the chat window lists nothing for a document holding one
+            raise RecordError("The forwarded chat history holds a parsererror element.")
         if name == "datalist":
             # One list, a child of the root, and the first <datalist> in the document (the one the app lists).
             if len(path) == 1:
@@ -392,9 +470,11 @@ def _parse_record_bytes(data: bytes, limit: int) -> tuple[int, list[dict[str, st
             state["buf"].append(text)
 
     try:
-        parse_xml(data, start=start, end=end, chars=chars, encoding="UTF-8")
+        # Namespaces refused, as for the window's list (`_dom`): the browser matches qualified names.
+        parse_xml(data, start=start, end=end, chars=chars, encoding="UTF-8", refuse_namespaces=True)
     except Refused as exc:
-        raise RecordError("The forwarded chat history is not well-formed XML.") from exc
+        detail = "declares an XML namespace" if "namespace" in str(exc) else "is not well-formed XML"
+        raise RecordError(f"The forwarded chat history {detail}.") from exc
     return state["count"], items
 
 

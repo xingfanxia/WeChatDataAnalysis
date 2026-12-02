@@ -48,7 +48,13 @@ def test_escaped_record_marker_before_the_real_one_is_refused(world):
               f'<recorditem><![CDATA[{GOOD}]]></recorditem></appmsg></msg>')
     ref = world.add(stored, compressed=True)
     listing = world.call("wechat_get_message", {"ref": ref})
-    assert f"b.txt, {len(OTHER_FILE)} B" in listing.text  # the app displays the decoy record (its item #2 size)
+    # The app displays the decoy record: its item #2 carries the other file's checksum.
+    from wechat_decrypt_tool.agent_api.render import window_items
+
+    chat, mid = ref[6:-2].split("|", 1)
+    shown = asyncio.run(world.api.get("/api/chat/messages/around", {"username": chat, "anchor_id": mid, "before": 0, "after": 0}))
+    record_item = next(m for m in shown["messages"] if m["id"] == mid)["recordItem"]
+    assert window_items(record_item)[1][1]["fullmd5"] == hashlib.md5(OTHER_FILE).hexdigest()
     for item in (1, 2):
         _never_either(_read(world, ref, item))
     assert "cannot be confirmed" in listing.text

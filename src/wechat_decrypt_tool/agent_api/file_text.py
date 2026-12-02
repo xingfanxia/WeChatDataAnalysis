@@ -191,6 +191,10 @@ def _refuse_dtd(*_args: Any) -> None:
     raise Refused("The document contains an XML document type or entity declaration; refusing to parse it.")
 
 
+def _refuse_namespace(*_args: Any) -> None:
+    raise Refused("The document declares an XML namespace; refusing to parse it.")
+
+
 def _qualified(name: str) -> str:
     uri, sep, local = name.rpartition("\x01")
     return f"{{{uri}}}{local}" if sep else name
@@ -198,10 +202,12 @@ def _qualified(name: str) -> str:
 
 def parse_xml(data: bytes, *, start: Optional[Callable[[str, dict[str, str]], None]] = None,
               end: Optional[Callable[[str], None]] = None, chars: Optional[Callable[[str], None]] = None,
-              encoding: Optional[str] = None) -> None:
+              encoding: Optional[str] = None, refuse_namespaces: bool = False) -> None:
     """Stream XML events through expat. Any DOCTYPE or entity declaration (in any encoding) raises Refused.
 
     `encoding` overrides what the document declares (for text the caller already decoded, e.g. "UTF-8").
+    `refuse_namespaces`: any namespace declaration raises Refused (and an undeclared prefix is already an
+    error), so every element and attribute name is a plain local name.
     """
 
     parser = expat.ParserCreate(encoding=encoding, namespace_separator="\x01")
@@ -210,6 +216,8 @@ def parse_xml(data: bytes, *, start: Optional[Callable[[str, dict[str, str]], No
     parser.UnparsedEntityDeclHandler = _refuse_dtd
     parser.ExternalEntityRefHandler = lambda *a: _refuse_dtd()
     parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
+    if refuse_namespaces:
+        parser.StartNamespaceDeclHandler = _refuse_namespace
     parser.buffer_text = True
     if start is not None:
         parser.StartElementHandler = lambda name, attrs: start(_qualified(name), {_qualified(k): v for k, v in attrs.items()})

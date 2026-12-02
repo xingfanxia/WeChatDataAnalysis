@@ -13,7 +13,8 @@
   "srcMsgCreateTime",
   "renderType",
   "title",
-  "content"
+  "content",
+  "url"
  ],
  "cases": [
   {
@@ -35,7 +36,8 @@
      "srcMsgCreateTime": "",
      "renderType": "text",
      "title": "",
-     "content": "hello there"
+     "content": "hello there",
+     "url": ""
     },
     {
      "datatype": "8",
@@ -51,7 +53,20 @@
      "srcMsgCreateTime": "",
      "renderType": "image",
      "title": "",
-     "content": "b.txt"
+     "content": "b.txt",
+     "url": ""
+    }
+   ],
+   "public": [
+    {
+     "renderType": "text",
+     "time": "2026-11-20 10:01",
+     "text": "hello there"
+    },
+    {
+     "renderType": "image",
+     "time": "2026-11-20 10:02",
+     "text": "[图片]"
     }
    ]
   },
@@ -74,7 +89,15 @@
      "srcMsgCreateTime": "",
      "renderType": "image",
      "title": "",
-     "content": "a.txt"
+     "content": "a.txt",
+     "url": ""
+    }
+   ],
+   "public": [
+    {
+     "renderType": "image",
+     "time": "nested time",
+     "text": "[图片]"
     }
    ]
   },
@@ -97,10 +120,18 @@
      "srcMsgCreateTime": "",
      "renderType": "text",
      "title": "",
-     "content": "see https://x.test/?a=1&b=2 &nbsp;ok &<tag> raw &amp; <kept>"
+     "content": "see https://x.test/?a=1&b=2 &nbsp;ok &<tag> raw &amp; <kept>",
+     "url": ""
     }
    ],
-   "happy_dom_differs": "happy-dom's XML parser rejects this CDATA section; Chromium (the app) parses it as expected"
+   "happy_dom_differs": "happy-dom's XML parser rejects this CDATA section; Chromium (the app) parses it as expected",
+   "public": [
+    {
+     "renderType": "text",
+     "time": "",
+     "text": "see https://x.test/?a=1&b=2 &nbsp;ok &<tag> raw &amp; <kept>"
+    }
+   ]
   },
   {
    "name": "nested text content",
@@ -121,7 +152,15 @@
      "srcMsgCreateTime": "",
      "renderType": "text",
      "title": "",
-     "content": "acd"
+     "content": "acd",
+     "url": ""
+    }
+   ],
+   "public": [
+    {
+     "renderType": "text",
+     "time": "",
+     "text": "acd"
     }
    ]
   },
@@ -144,7 +183,15 @@
      "srcMsgCreateTime": "",
      "renderType": "image",
      "title": "",
-     "content": "[图片]"
+     "content": "[图片]",
+     "url": ""
+    }
+   ],
+   "public": [
+    {
+     "renderType": "image",
+     "time": "",
+     "text": "[图片]"
     }
    ]
   },
@@ -167,7 +214,15 @@
      "srcMsgCreateTime": "",
      "renderType": "emoji",
      "title": "",
-     "content": "[表情]"
+     "content": "[表情]",
+     "url": ""
+    }
+   ],
+   "public": [
+    {
+     "renderType": "emoji",
+     "time": "",
+     "text": "[表情]"
     }
    ]
   },
@@ -190,7 +245,16 @@
      "srcMsgCreateTime": "",
      "renderType": "link",
      "title": "Title",
-     "content": ""
+     "content": "",
+     "url": "https://x.test/path"
+    }
+   ],
+   "public": [
+    {
+     "renderType": "link",
+     "time": "",
+     "title": "Title",
+     "text": ""
     }
    ]
   },
@@ -213,7 +277,16 @@
      "srcMsgCreateTime": "",
      "renderType": "chatHistory",
      "title": "Group chat",
-     "content": "A: hi\nB: yo"
+     "content": "A: hi\nB: yo",
+     "url": ""
+    }
+   ],
+   "public": [
+    {
+     "renderType": "chatHistory",
+     "time": "",
+     "title": "Group chat",
+     "text": "A: hi\nB: yo"
     }
    ]
   },
@@ -236,7 +309,8 @@
      "srcMsgCreateTime": "",
      "renderType": "text",
      "title": "",
-     "content": "no list"
+     "content": "no list",
+     "url": ""
     },
     {
      "datatype": "4",
@@ -252,7 +326,21 @@
      "srcMsgCreateTime": "",
      "renderType": "video",
      "title": "",
-     "content": "[视频]"
+     "content": "[视频]",
+     "url": ""
+    }
+   ],
+   "public": [
+    {
+     "renderType": "text",
+     "time": "",
+     "text": "no list"
+    },
+    {
+     "renderType": "video",
+     "time": "",
+     "text": "[视频]",
+     "duration": "42"
     }
    ]
   },
@@ -275,7 +363,8 @@
      "srcMsgCreateTime": "",
      "renderType": "text",
      "title": "",
-     "content": "upper"
+     "content": "upper",
+     "url": ""
     },
     {
      "datatype": "1",
@@ -291,10 +380,23 @@
      "srcMsgCreateTime": "",
      "renderType": "text",
      "title": "",
-     "content": "lower"
+     "content": "lower",
+     "url": ""
     }
    ],
-   "happy_dom_differs": "happy-dom's getElementsByTagName ignores case in XML documents; Chromium (the app) does not"
+   "happy_dom_differs": "happy-dom's getElementsByTagName ignores case in XML documents; Chromium (the app) does not",
+   "public": [
+    {
+     "renderType": "text",
+     "time": "",
+     "text": "upper"
+    },
+    {
+     "renderType": "text",
+     "time": "",
+     "text": "lower"
+    }
+   ]
   },
   {
    "name": "recorditem root",
@@ -315,7 +417,15 @@
      "srcMsgCreateTime": "",
      "renderType": "text",
      "title": "",
-     "content": "under recorditem"
+     "content": "under recorditem",
+     "url": ""
+    }
+   ],
+   "public": [
+    {
+     "renderType": "text",
+     "time": "",
+     "text": "under recorditem"
     }
    ]
   },
@@ -338,7 +448,15 @@
      "srcMsgCreateTime": "",
      "renderType": "text",
      "title": "",
-     "content": "x"
+     "content": "x",
+     "url": ""
+    }
+   ],
+   "public": [
+    {
+     "renderType": "text",
+     "time": "",
+     "text": "x"
     }
    ]
   },
@@ -361,7 +479,8 @@
      "srcMsgCreateTime": "",
      "renderType": "video",
      "title": "",
-     "content": "[消息 0]"
+     "content": "[消息 0]",
+     "url": ""
     },
     {
      "datatype": "0",
@@ -377,7 +496,20 @@
      "srcMsgCreateTime": "",
      "renderType": "image",
      "title": "",
-     "content": "[消息 0]"
+     "content": "[消息 0]",
+     "url": ""
+    }
+   ],
+   "public": [
+    {
+     "renderType": "video",
+     "time": "",
+     "text": "[视频]"
+    },
+    {
+     "renderType": "image",
+     "time": "",
+     "text": "[图片]"
     }
    ]
   },
@@ -401,10 +533,285 @@
      "srcMsgCreateTime": "",
      "renderType": "text",
      "title": "",
-     "content": "first list"
+     "content": "first list",
+     "url": ""
+    }
+   ],
+   "public": [
+    {
+     "renderType": "text",
+     "time": "",
+     "text": "first list"
+    }
+   ]
+  },
+  {
+   "name": "group history shows senders",
+   "record": "<recordinfo><isChatRoom>1</isChatRoom><datalist><dataitem datatype=\"1\"><sourcename>Alice</sourcename><sourcetime>t1</sourcetime><datadesc>hi all</datadesc></dataitem></datalist></recordinfo>",
+   "count": 1,
+   "items": [
+    {
+     "datatype": "1",
+     "sourcename": "Alice",
+     "sourcetime": "t1",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "text",
+     "title": "",
+     "content": "hi all",
+     "url": ""
+    }
+   ],
+   "public": [
+    {
+     "renderType": "text",
+     "time": "t1",
+     "sender": "Alice",
+     "text": "hi all"
+    }
+   ]
+  },
+  {
+   "name": "text item with a title and another description",
+   "record": "<recordinfo><datalist><dataitem datatype=\"1\"><sourcename>A</sourcename><datatitle>Shown title</datatitle><datadesc>UNSHOWN-DESCRIPTION</datadesc></dataitem></datalist></recordinfo>",
+   "count": 1,
+   "items": [
+    {
+     "datatype": "1",
+     "sourcename": "A",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "text",
+     "title": "",
+     "content": "Shown title",
+     "url": ""
+    }
+   ],
+   "public": [
+    {
+     "renderType": "text",
+     "time": "",
+     "text": "Shown title"
+    }
+   ]
+  },
+  {
+   "name": "link falls back to its url",
+   "record": "<recordinfo><datalist><dataitem datatype=\"5\"><datadesc>desc only</datadesc><dataurl>https://x.test/a</dataurl></dataitem><dataitem datatype=\"5\"><externurl>https://x.test/b</externurl></dataitem></datalist></recordinfo>",
+   "count": 2,
+   "items": [
+    {
+     "datatype": "5",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "link",
+     "title": "desc only",
+     "content": "",
+     "url": "https://x.test/a"
+    },
+    {
+     "datatype": "5",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "link",
+     "title": "[消息 5]",
+     "content": "",
+     "url": "https://x.test/b"
+    }
+   ],
+   "public": [
+    {
+     "renderType": "link",
+     "time": "",
+     "title": "desc only",
+     "text": ""
+    },
+    {
+     "renderType": "link",
+     "time": "",
+     "title": "[消息 5]",
+     "text": ""
+    }
+   ]
+  },
+  {
+   "name": "voice with length",
+   "record": "<recordinfo><datalist><dataitem datatype=\"3\"><duration> 7 </duration><datadesc>[语音]</datadesc></dataitem></datalist></recordinfo>",
+   "count": 1,
+   "items": [
+    {
+     "datatype": "3",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "7",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "voice",
+     "title": "",
+     "content": "[语音]",
+     "url": ""
+    }
+   ],
+   "public": [
+    {
+     "renderType": "voice",
+     "time": "",
+     "text": "[语音]",
+     "duration": "7"
+    }
+   ]
+  },
+  {
+   "name": "nested history preview lines",
+   "record": "<recordinfo><datalist><dataitem datatype=\"17\"><datatitle>T</datatitle><datadesc>l1\n\n l2 \r\nl3\nl4\nl5</datadesc></dataitem></datalist></recordinfo>",
+   "count": 1,
+   "items": [
+    {
+     "datatype": "17",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "chatHistory",
+     "title": "T",
+     "content": "l1\n\n l2 \nl3\nl4\nl5",
+     "url": ""
+    }
+   ],
+   "public": [
+    {
+     "renderType": "chatHistory",
+     "time": "",
+     "title": "T",
+     "text": "l1\nl2\nl3\nl4"
+    }
+   ],
+   "happy_dom_differs": "happy-dom keeps a carriage return inside text; XML parsers such as Chromium's normalise line ends"
+  },
+  {
+   "name": "picture with a description",
+   "record": "<recordinfo><datalist><dataitem datatype=\"2\"><datadesc>UNSHOWN-PICTURE-TEXT</datadesc><fullmd5>0123456789abcdef0123456789abcdef</fullmd5></dataitem></datalist></recordinfo>",
+   "count": 1,
+   "items": [
+    {
+     "datatype": "2",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "0123456789abcdef0123456789abcdef",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "image",
+     "title": "",
+     "content": "UNSHOWN-PICTURE-TEXT",
+     "url": ""
+    }
+   ],
+   "public": [
+    {
+     "renderType": "image",
+     "time": "",
+     "text": "[图片]"
+    }
+   ]
+  },
+  {
+   "name": "file with a checksum shown as a picture",
+   "record": "<recordinfo><datalist><dataitem datatype=\"8\"><datatitle>report.pdf</datatitle><fullmd5>0123456789abcdef0123456789abcdef</fullmd5></dataitem><dataitem datatype=\"8\"><datatitle>notes.txt</datatitle></dataitem></datalist></recordinfo>",
+   "count": 2,
+   "items": [
+    {
+     "datatype": "8",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "0123456789abcdef0123456789abcdef",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "image",
+     "title": "",
+     "content": "report.pdf",
+     "url": ""
+    },
+    {
+     "datatype": "8",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "text",
+     "title": "",
+     "content": "notes.txt",
+     "url": ""
+    }
+   ],
+   "public": [
+    {
+     "renderType": "image",
+     "time": "",
+     "text": "[图片]"
+    },
+    {
+     "renderType": "text",
+     "time": "",
+     "text": "notes.txt"
     }
    ]
   }
  ],
- "note": "Expected values are the chat window's (frontend/lib/chat/chat-history.js parseChatHistoryRecord). Checked in headless Chromium 158 on 2026-12-03: all cases equal. Run by tests/test_agent_seventh_review.py (backend projection) and frontend/tests/chat-history-projection.test.js (happy-dom; cases marked happy_dom_differs are skipped there)."
+ "note": "Expected values are the chat window's (frontend/lib/chat/chat-history.js parseChatHistoryRecord, and for `public` what ChatHistoryFloatingWindows.vue shows after the record normaliser). Run by tests/test_agent_seventh_review.py and tests/test_agent_eighth_review.py (backend) and frontend/tests/chat-history-projection.test.js (happy-dom; cases marked happy_dom_differs are skipped there). Checked in headless Chromium 158 on 2026-12-03."
 }
