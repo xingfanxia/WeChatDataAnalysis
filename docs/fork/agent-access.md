@@ -126,7 +126,7 @@ stdio 模式在客户端启动的进程里直接读输出目录，不经过网�
 - `WECHAT_TOOL_UI_ORIGINS` 是开发前端的来源白名单（逗号分隔，如 `http://localhost:3000`）。不设时，只有后端自己提供的界面能用。
 - **走 Nuxt 的 `/api` 代理**（桌面版开发模式 `desktop/scripts/dev.cjs` 就是这样，它会自动设好白名单）：Nuxt 开发代理会加 `X-Forwarded-For/Port/Proto`。下面三条同时满足时，这类请求仍按本机界面处理：设置了白名单；转发头只有这三个，且 `X-Forwarded-For` 是单个回环地址；请求的 `Origin` 或 `Referer` 在白名单里。
 - **前端直连后端**：后端地址要写成 `http://localhost:<后端端口>/api`，不要写 `127.0.0.1`。`localhost:3034` 到 `127.0.0.1` 属于跨站，会被拒绝；到 `localhost:<端口>` 是同站，`Origin` 在白名单里就放行。这种方式下图片等媒体不会显示（`Cross-Origin-Resource-Policy: same-origin`）。
-- 默认只返回给模型看的紧凑文本。要在 MCP 结果里附带结构化数据（`structuredContent`），设 `WECHAT_TOOL_MCP_STRUCTURED=1`。有些客户端会把结构化数据整个塞给模型，所以默认关闭。
+- 默认只返回给模型看的紧凑文本。要在 MCP 结果里附带结构化数据（`structuredContent`），设 `WECHAT_TOOL_MCP_STRUCTURED=1`。有些客户端会把结构化数据整个塞给模型，所以默认关闭。打开时，结构化数据在任何嵌套层级都去掉原始 XML（如合并转发的 `recordItem`）和头像、缩略图地址这类展示字段（`render.scrub_structured`，在 MCP 出口统一处理）。
 - 接口文档（Swagger）：`http://127.0.0.1:<端口>/docs`。
 
 ## 工具一览

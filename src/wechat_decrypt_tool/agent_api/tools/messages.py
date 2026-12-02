@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import re
 import time
 from datetime import date, datetime
@@ -559,6 +560,8 @@ QUOTE_FULL_CHARS = 4000
 _RECORD_ID_FIELDS = {"fullmd5", "thumbfullmd5", "md5", "fromnewmsgid", "srcMsgCreateTime"}
 _RAW_MESSAGE_ID_RE = re.compile(r"^[A-Za-z0-9_\-]{1,64}:[A-Za-z0-9_]{1,80}:\d{1,12}$")
 _ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
+RAW_XML_MAX_BYTES = 1024 * 1024  # a message's XML; larger rows give no video metadata
+_ZSTD_MAX_WINDOW = 1 << 21
 
 
 def _record_item_text(r: dict[str, Any]) -> str:
@@ -592,13 +595,38 @@ def _raw_xml(value: Any) -> str:
         return ""
     data = bytes.fromhex(text)
     if data.startswith(_ZSTD_MAGIC):
-        try:
-            import zstandard
-
-            data = zstandard.ZstdDecompressor().decompress(data, max_output_size=1024 * 1024)
-        except Exception:
-            return ""
+        data = _bounded_zstd(data)
+    if len(data) > RAW_XML_MAX_BYTES:
+        return ""  # no metadata rather than a large read; the caller treats it as unknown
     return data.decode("utf-8", errors="replace")
+
+
+def _bounded_zstd(data: bytes) -> bytes:
+    """Decompress a zstd frame by streaming, stopping at `RAW_XML_MAX_BYTES`; b"" when over it or invalid.
+
+    `ZstdDecompressor().decompress()` allocates the content size the frame header
+    declares (ignoring `max_output_size`), so a row can make it reserve any amount.
+    The stream reader fills small buffers instead, and the window is capped.
+    """
+
+    try:
+        import zstandard
+
+        reader = zstandard.ZstdDecompressor(max_window_size=_ZSTD_MAX_WINDOW).stream_reader(io.BytesIO(data))
+        chunks: list[bytes] = []
+        total = 0
+        with reader:
+            while True:
+                chunk = reader.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > RAW_XML_MAX_BYTES:
+                    return b""
+                chunks.append(chunk)
+        return b"".join(chunks)
+    except Exception:
+        return b""
 
 
 async def video_meta(context: ToolContext, username: str, message_id: str, account: Optional[str]) -> dict[str, int]:

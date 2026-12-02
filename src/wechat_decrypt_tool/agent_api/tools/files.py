@@ -24,8 +24,6 @@ from .media import DEFAULT_MAX_DIMENSION, MAX_DIMENSION, _load_message, fit_imag
 
 DEFAULT_MAX_CHARS = 15_000
 MAX_CHARS_PER_CALL = 50_000
-FAVORITES_PAGE = 200
-FAVORITES_MAX_PAGES = 50
 _MD5_RE = re.compile(r"^[0-9a-f]{32}\Z")
 _USERNAME_RE = re.compile(r"^[A-Za-z0-9_@.\-]{1,128}\Z")
 _ASCII_DIGITS = re.compile(r"^[0-9]{1,15}\Z")
@@ -156,16 +154,12 @@ async def read_file(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
 
 
 async def find_favorite(context: ToolContext, favorite_id: int, account: Optional[str]) -> dict[str, Any]:
-    for page in range(FAVORITES_MAX_PAGES):
-        data = await context.api.get(
-            "/api/favorites",
-            {"account": account, "source": "decrypted", "limit": FAVORITES_PAGE, "offset": page * FAVORITES_PAGE},
-        )
-        for item in data.get("items") or []:
-            if int(item.get("localId") or 0) == favorite_id:
-                return item
-        if not data.get("hasMore"):
-            break
+    """One favorite by id: a single-row query (`/api/favorites?local_id=`), never a scan of the collection."""
+
+    data = await context.api.get("/api/favorites", {"account": account, "source": "decrypted", "local_id": favorite_id, "limit": 1})
+    for item in data.get("items") or []:
+        if int(item.get("localId") or 0) == favorite_id:
+            return item
     raise ToolError("No favorite with that id; use the id wechat_list_favorites shows as (favorite id ...).")
 
 

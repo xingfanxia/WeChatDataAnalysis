@@ -25,7 +25,10 @@ _STRUCTURED_DROP = {
     "senderAvatar", "conversationAvatar", "avatar", "thumbUrl", "imageUrl", "emojiUrl", "emojiRemoteUrl",
     "videoUrl", "videoThumbUrl", "voiceUrl", "quoteThumbUrl", "coverUrl", "imageFileId", "videoFileId",
     "videoThumbFileId", "recordItem", "_rawText",
+    # Raw message/record XML and packed blobs, wherever they are nested (e.g. a Favorite's originalMessage).
+    "rawXml", "raw_xml", "recordXml", "record_xml", "contentXml", "content_xml", "packed_info_data", "packedInfoData",
 }
+_MAX_NESTING = 12
 
 
 def one_line(text: Any, limit: int = MAX_CONTENT_CHARS) -> str:
@@ -299,17 +302,48 @@ def render_messages(
     return "\n".join(lines)
 
 
+def _compact_value(key: str, value: Any, depth: int) -> Any:
+    if isinstance(value, dict):
+        if depth >= _MAX_NESTING:
+            return "…(nested data omitted)"
+        if key == "localEdit":  # tools see the overlaid text, not what it replaced
+            value = {k: v for k, v in value.items() if k != "originalContent"}
+        out = {}
+        for k, v in value.items():
+            if k in _STRUCTURED_DROP:
+                continue
+            v = _compact_value(str(k), v, depth + 1)
+            if v not in (None, "", [], {}):
+                out[k] = v
+        return out
+    if isinstance(value, (list, tuple)):
+        if depth >= _MAX_NESTING:
+            return "…(nested data omitted)"
+        return [_compact_value(key, v, depth + 1) for v in value]
+    if isinstance(value, str) and len(value) > 4000:
+        return value[:4000] + "…"
+    return value
+
+
 def compact_item(item: dict[str, Any], *, drop: Iterable[str] = ()) -> dict[str, Any]:
-    """Drop empty and presentation-only fields from a raw API item."""
+    """Drop empty, presentation-only and raw (XML) fields from a raw API item, at every nesting level.
+
+    `drop` names extra fields to leave out of the item itself (top level).
+    """
 
     skip = _STRUCTURED_DROP | set(drop)
     out: dict[str, Any] = {}
     for key, value in item.items():
-        if key in skip or value in (None, "", [], {}):
+        if key in skip:
             continue
-        if key == "localEdit" and isinstance(value, dict):  # tools see the overlaid text, not what it replaced
-            value = {k: v for k, v in value.items() if k != "originalContent"}
-        if isinstance(value, str) and len(value) > 4000:
-            value = value[:4000] + "…"
+        value = _compact_value(str(key), value, 1)
+        if value in (None, "", [], {}):
+            continue
         out[key] = value
     return out
+
+
+def scrub_structured(value: Any) -> Any:
+    """Structured tool output with raw and presentation-only fields removed at every depth (MCP boundary)."""
+
+    return _compact_value("", value, 0)

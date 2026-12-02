@@ -148,6 +148,9 @@ class CoverageApi(FakeApi):
             raise InternalApiError(404, "not found")
         if path == "/api/favorites":
             self.calls.append((path, p))
+            if p.get("local_id"):  # the route's single-row lookup
+                hit = [f for f in self.favorites if f["localId"] == int(p["local_id"])]
+                return {"items": hit, "total": len(hit), "hasMore": False}
             offset, limit = int(p.get("offset") or 0), int(p.get("limit") or 80)
             page = self.favorites[offset : offset + limit]
             return {"items": page, "total": len(self.favorites), "hasMore": offset + limit < len(self.favorites)}
@@ -613,7 +616,7 @@ def test_favorite_picture_and_file(wechat_files):
     assert link.is_error and "only pictures" in link.text
 
     deep, _ = run("wechat_get_favorite_attachment", {"favorite_id": 349, "attachment": 1}, api)
-    assert deep.is_error and "no attachments" in deep.text  # found on the second page
+    assert deep.is_error and "no attachments" in deep.text  # found by id, wherever it sits in the list
 
     missing, _ = run("wechat_get_favorite_attachment", {"favorite_id": 99999}, api)
     assert missing.is_error and "No favorite" in missing.text

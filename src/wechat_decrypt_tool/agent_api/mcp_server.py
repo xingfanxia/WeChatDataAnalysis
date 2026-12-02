@@ -22,6 +22,7 @@ from mcp.server.lowlevel import Server
 from .. import __version__
 from ..logging_config import get_logger
 from .registry import ToolContext, ToolResult, call_tool, get_tool, list_tools
+from .render import scrub_structured
 
 logger = get_logger(__name__)
 
@@ -84,8 +85,10 @@ def to_call_result(result: ToolResult) -> types.CallToolResult:
         )
     structured = None
     if result.structured is not None and os.environ.get(ENV_STRUCTURED, "").strip() in {"1", "true", "yes"}:
-        encoded = json.dumps(result.structured, ensure_ascii=False, default=str)
-        structured = result.structured if len(encoded.encode("utf-8")) <= MAX_STRUCTURED_BYTES else {"truncated": True}
+        # Every tool's structured output, scrubbed again at any depth: no raw XML or presentation-only fields.
+        clean = scrub_structured(result.structured)
+        encoded = json.dumps(clean, ensure_ascii=False, default=str)
+        structured = clean if len(encoded.encode("utf-8")) <= MAX_STRUCTURED_BYTES else {"truncated": True}
     return types.CallToolResult(content=content, structured_content=structured, is_error=bool(result.is_error))
 
 
