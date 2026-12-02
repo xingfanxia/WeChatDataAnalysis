@@ -51,7 +51,7 @@ def device_report() -> dict:
 
 
 class MlxBackend:
-    """mlx-audio 的语音识别模型；每条微信语音（最长 60 秒）整段识别，不切段。"""
+    """mlx-audio 的语音识别模型；120 秒以内的语音整段识别（微信语音几乎都在 60 秒内）。"""
 
     chunk_seconds = 120
     # mlx-audio 各模型族对语言参数的写法不同。
@@ -80,5 +80,11 @@ class MlxBackend:
             hint = languages[language]
         else:
             raise ValueError("当前 Apple GPU 模型只支持 zh、en、yue 或 auto 语言设置。")
-        result = self.model.generate(audio, language=hint)
-        return str(getattr(result, "text", "") or "").strip()
+        # 贪心解码偶尔陷入重复，一直写到上限（实测约 400 条里 1 条）。按时长限制输出长度：
+        # 正常语音每秒不到 16 个 token；撞到上限就加重复惩罚重来一次，仍然撞上限则报错，不写入垃圾文本。
+        limit = 64 + int(20 * len(audio) / 16000)
+        for penalty in (None, 1.2):
+            result = self.model.generate(audio, language=hint, max_tokens=limit, repetition_penalty=penalty)
+            if int(getattr(result, "generation_tokens", 0) or 0) < limit:
+                return str(getattr(result, "text", "") or "").strip()
+        raise RuntimeError("识别输出超过长度限制（模型陷入重复），请改用其他模型。")

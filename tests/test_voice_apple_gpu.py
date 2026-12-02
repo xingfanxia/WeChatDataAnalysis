@@ -173,6 +173,31 @@ def test_mlx_backend_passes_the_model_language(language, hint):
     assert backend.model.generate.call_args.kwargs["language"] == hint
 
 
+def _runaway_backend(outputs):
+    backend = object.__new__(asr_apple.MlxBackend)
+    backend.family = "qwen3_asr"
+    backend.model = Mock()
+    backend.model.generate.side_effect = outputs
+    return backend
+
+
+def test_mlx_backend_bounds_output_and_retries_a_runaway_decode():
+    audio = np.zeros(16000 * 10, dtype=np.float32)  # 10 s -> 64 + 200 tokens
+    backend = _runaway_backend([SimpleNamespace(text="哈" * 264, generation_tokens=264),
+                                SimpleNamespace(text="正常的转写", generation_tokens=6)])
+    assert backend.transcribe(audio, "zh") == "正常的转写"
+    first, second = backend.model.generate.call_args_list
+    assert first.kwargs["max_tokens"] == second.kwargs["max_tokens"] == 264
+    assert first.kwargs["repetition_penalty"] is None and second.kwargs["repetition_penalty"] == 1.2
+
+
+def test_mlx_backend_refuses_to_store_a_runaway_transcript():
+    audio = np.zeros(16000, dtype=np.float32)
+    backend = _runaway_backend([SimpleNamespace(text="哈" * 84, generation_tokens=84)] * 2)
+    with pytest.raises(RuntimeError, match="长度限制"):
+        backend.transcribe(audio, "zh")
+
+
 def test_mlx_backend_rejects_unsupported_languages():
     backend = object.__new__(asr_apple.MlxBackend)
     backend.family = "qwen3_asr"
