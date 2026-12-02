@@ -148,6 +148,28 @@ class TestRequestLogRedaction(unittest.TestCase):
         self.assertNotIn("IMAGE_KEY", rendered)
         self.assertIn("url=<redacted>", rendered)
 
+    def test_uvicorn_access_filter_redacts_sticker_cdn_url(self):
+        from wechat_decrypt_tool.request_logging import SensitiveQueryLogFilter
+
+        record = logging.LogRecord(
+            "uvicorn.access", logging.INFO, __file__, 1, '%s - "%s %s HTTP/%s" %d',
+            (
+                "127.0.0.1:1234",
+                "GET",
+                "/api/chat/media/emoji?account=a&md5=m&emoji_url=http%3A%2F%2Fwxapp.tc.qq.com%2F262%2Fstodownload"
+                "%3Fm%3Dm%26filekey%3DSECRET_FILEKEY&aes_key=AES",
+                "1.1",
+                200,
+            ),
+            None,
+        )
+        self.assertTrue(SensitiveQueryLogFilter().filter(record))
+        rendered = record.getMessage()
+        self.assertNotIn("wxapp.tc.qq.com", rendered)
+        self.assertNotIn("SECRET_FILEKEY", rendered)
+        self.assertNotIn("AES", rendered.split("aes_key=", 1)[1])
+        self.assertIn("emoji_url=<redacted>", rendered)
+
     def test_http_client_dependency_request_logs_are_dropped(self):
         from wechat_decrypt_tool.request_logging import SensitiveHttpClientLogFilter
 
