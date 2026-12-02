@@ -134,6 +134,9 @@ def _http_error(status: int, body: str) -> LLMError:
         head = "请求太频繁或额度不足"
     elif status >= 500:
         head = "服务商暂时不可用"
+    elif status == 400 and "function tools" in detail.lower():
+        # OpenAI's newer models refuse tools on /chat/completions (Responses API only).
+        head = "这个模型在该接口上不能调用工具，助手用不了它，请换一个模型"
     else:
         head = "请求被服务商拒绝"
     message = f"{head}（HTTP {status}）" + (f"：{detail}" if detail else "")
