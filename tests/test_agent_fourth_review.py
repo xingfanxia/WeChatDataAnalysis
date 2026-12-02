@@ -179,8 +179,13 @@ def test_markup_like_text_in_the_stored_row_never_becomes_item_1s_checksum(world
     ref = world.add(STORED_VARIANTS[variant](), compressed=compressed)
     first = world.call("wechat_read_file", {"ref": ref, "item": 1})
     assert first.is_error and "belongs to item #2" not in first.text, (variant, compressed, first.text[:300])
-    second = world.call("wechat_read_file", {"ref": ref, "item": 2})  # item #2's own direct checksum still reads
-    assert not second.is_error and "belongs to item #2 only" in second.text, (variant, compressed, second.text[:300])
+    second = world.call("wechat_read_file", {"ref": ref, "item": 2})
+    if compressed and variant != "nested record":
+        # The app's decoder turns the text into fields, so the record it displays differs from the stored one:
+        # the whole row is refused (sixth review), never attributed to the other record.
+        assert second.is_error and "cannot be confirmed to be the same" in second.text, (variant, second.text[:300])
+    else:  # the app displays the stored record: item #2's own direct checksum still reads
+        assert not second.is_error and "belongs to item #2 only" in second.text, (variant, compressed, second.text[:300])
 
 
 @pytest.mark.parametrize("compressed", [False, True], ids=["plain row", "zstd row"])

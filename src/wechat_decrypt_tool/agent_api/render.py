@@ -308,11 +308,10 @@ def record_from_message(message_xml: str) -> str:
     The stored text (a group message starts with `<sender>:` and a newline) must be one well-formed `<msg>`
     with exactly one `<appmsg>` element in the whole message, a direct child of `<msg>`, and exactly one
     `<recorditem>` element in the whole message, a direct child of that `<appmsg>`; that `<appmsg>` must also
-    have exactly one direct `<type>` child, 19. Each of the two must be the first place its tag name appears
-    in the stored text (the app's own message parser takes the first `<appmsg`/`<recorditem` it finds, so
-    both pick the same element). The `<recorditem>` must hold only text: a CDATA section or escaped text.
-    That text, as the XML parser hands it over (decoded exactly once), is the record document. Anything
-    else, or anything not well-formed, raises RecordError.
+    have exactly one direct `<type>` child, 19. The `<recorditem>` must hold only text: a CDATA section or
+    escaped text. That text, as the XML parser hands it over (decoded exactly once), is the record document.
+    Anything else, or anything not well-formed, raises RecordError. (That the app displays this same record
+    is checked separately, by comparing items: `tools/messages.stored_forwarded_items`.)
     """
 
     from .file_text import Refused, parse_xml
@@ -325,11 +324,10 @@ def record_from_message(message_xml: str) -> str:
     if prefix:
         text = text[prefix.end():]
     data = text.encode("utf-8")
-    lowered = data.lower()  # ASCII lowering keeps byte offsets; the app's search ignores case
     path: list[str] = []
     record: list[str] = []
     kind: list[str] = []
-    seen: dict[str, Any] = {"recorditem": 0, "type": 0, "appmsg": 0, "elements": 0, "parser": None}
+    seen = {"recorditem": 0, "type": 0, "appmsg": 0, "elements": 0}
 
     def start(name: str, _attrs: dict[str, str]) -> None:
         seen["elements"] += 1
@@ -339,15 +337,14 @@ def record_from_message(message_xml: str) -> str:
             raise RecordError("The stored message is not a chat-history message.")
         if path == ["msg", "appmsg", "recorditem"]:
             raise RecordError("The stored forwarded record mixes text and markup.")
-        at = seen["parser"].CurrentByteIndex
         if name == "appmsg":
             seen["appmsg"] += 1
-            if path != ["msg"] or at != lowered.find(b"<appmsg"):
-                raise RecordError("The stored message's <appmsg> is not the single one the app shows.")
+            if path != ["msg"]:
+                raise RecordError("The stored message's <appmsg> is not directly under <msg>.")
         elif name == "recorditem":
             seen["recorditem"] += 1
-            if path != ["msg", "appmsg"] or at != lowered.find(b"<recorditem"):
-                raise RecordError("The stored message's <recorditem> is not the single one the app shows.")
+            if path != ["msg", "appmsg"]:
+                raise RecordError("The stored message's <recorditem> is not directly under its <appmsg>.")
         path.append(name)
         if path == ["msg", "appmsg", "type"]:
             seen["type"] += 1
@@ -362,7 +359,7 @@ def record_from_message(message_xml: str) -> str:
             kind.append(data)
 
     try:
-        parse_xml(data, start=start, end=end, chars=chars, encoding="UTF-8", on_parser=lambda p: seen.__setitem__("parser", p))
+        parse_xml(data, start=start, end=end, chars=chars, encoding="UTF-8")
     except Refused as exc:
         raise RecordError("The stored message is not well-formed XML.") from exc
     if seen["appmsg"] != 1 or seen["type"] != 1 or "".join(kind).strip() != "19":

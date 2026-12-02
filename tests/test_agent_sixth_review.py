@@ -1,0 +1,176 @@
+"""Regressions for the sixth review of the agent file and picture tools (after 68f8c97).
+
+1. Choosing the stored column is bounded before any decoding: no unbounded zstd, serialized sizes checked
+   before conversion, rows that cannot be settled within the bounds refused.
+2. The record the app displays (the /around `recordItem`) must match the strictly parsed stored record item
+   by item, however the app's renderer picked it; otherwise the row is refused.
+
+Real /api/chat/messages/around and /raw routes over a synthetic message database where noted.
+The tests marked "first run on 68f8c97" failed there. Synthetic data only.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import html
+import inspect
+import struct
+import tracemalloc
+
+import pytest
+
+from wechat_decrypt_tool.agent_api.registry import ToolContext, ToolError
+
+from test_agent_fifth_review import GOOD, OTHER_FILE, _other_record, _put_other_file, _read, _set_compress
+from test_agent_fourth_review import SECRET, World, _put_secret_everywhere, history_message, world  # noqa: F401
+
+CHAT = "team@chatroom"
+MESSAGE_ID = f"message_0:Msg_{hashlib.md5(CHAT.encode()).hexdigest()}:1"
+
+
+def _never_either(result) -> None:
+    assert result.is_error, result.text[:300]
+    assert "belongs to item #2" not in result.text and "another chat's file" not in result.text, result.text[:300]
+
+
+# --------------------------------------------------------------------------- 2. what the app displays (first run on 68f8c97)
+
+
+def test_escaped_record_marker_before_the_real_one_is_refused(world):
+    """A compressed row: the app unescapes the whole message, so an escaped `<recorditem>` in the title becomes
+    the first record it finds and displays; the real element holds another record. Neither may be opened."""
+
+    _put_secret_everywhere(world)
+    _put_other_file(world)
+    decoy = html.escape(f"<recorditem><![CDATA[{_other_record()}]]></recorditem>", quote=False)
+    stored = (f'wxid_alice:\n<msg><appmsg appid="" sdkver="0"><title>{decoy}</title><type>19</type>'
+              f'<recorditem><![CDATA[{GOOD}]]></recorditem></appmsg></msg>')
+    ref = world.add(stored, compressed=True)
+    listing = world.call("wechat_get_message", {"ref": ref})
+    assert f"b.txt, {len(OTHER_FILE)} B" in listing.text  # the app displays the decoy record (its item #2 size)
+    for item in (1, 2):
+        _never_either(_read(world, ref, item))
+    assert "cannot be confirmed" in listing.text
+
+
+@pytest.mark.parametrize("start_tag", ['<recorditem kind="1">', "<recorditem >", "<recorditem\n>"])
+def test_record_start_tag_the_app_does_not_match_is_refused(world, start_tag):
+    """The app's renderer matches only `<recorditem>` exactly, so it displays no record for these rows."""
+
+    _put_secret_everywhere(world)
+    stored = f'<msg><appmsg><type>19</type>{start_tag}<![CDATA[{GOOD}]]></recorditem></appmsg></msg>'
+    ref = world.add(stored)
+    _never_either(_read(world, ref, 2))
+
+
+@pytest.mark.parametrize("compressed", [False, True], ids=["plain row", "zstd row"])
+def test_genuine_records_still_open(world, compressed):
+    _put_secret_everywhere(world)
+    ref = world.add(history_message(GOOD), compressed=compressed)
+    result = _read(world, ref, 2)
+    assert not result.is_error and "belongs to item #2 only" in result.text, result.text[:300]
+    listing = world.call("wechat_get_message", {"ref": ref})
+    assert "cannot be confirmed" not in listing.text
+
+
+def test_compress_column_with_the_same_record_still_opens(world):
+    _put_secret_everywhere(world)
+    ref = world.add(history_message(GOOD))
+    _set_compress(world, ref, history_message(GOOD).encode())
+    result = _read(world, ref, 2)
+    assert not result.is_error and "belongs to item #2 only" in result.text, result.text[:300]
+
+
+# --------------------------------------------------------------------------- 1. bounded selection (first run on 68f8c97)
+
+
+def _forged_history_frame(declared: int) -> bytes:
+    """A valid zstd frame of a chat-history message whose header declares `declared` bytes of content."""
+
+    import zstandard
+
+    frame = zstandard.ZstdCompressor(write_content_size=True, write_checksum=False).compress(history_message(GOOD).encode())
+    fhd = frame[4]
+    size_bytes = {0: 1, 1: 2, 2: 4, 3: 8}[fhd >> 6] if (fhd >> 5) & 1 else {0: 0, 1: 2, 2: 4, 3: 8}[fhd >> 6]
+    assert (fhd >> 5) & 1 == 1 and fhd & 3 == 0  # single segment, no dictionary id
+    return frame[:4] + bytes([(fhd & 0x3F) | (2 << 6)]) + struct.pack("<I", declared) + frame[5 + size_bytes:]
+
+
+class RawApi:
+    def __init__(self, row: dict) -> None:
+        self.row = row
+
+    async def get(self, path, params=None):
+        assert path == "/api/chat/messages/raw"
+        return {"row": self.row}
+
+
+def _select(row: dict):
+    """The new path's column selection and parsing alone (no /around rendering), under tracemalloc."""
+
+    from wechat_decrypt_tool.agent_api.tools import messages
+
+    kwargs = {"displayed_record": GOOD} if "displayed_record" in inspect.signature(messages.stored_forwarded_items).parameters else {}
+    tracemalloc.start()
+    try:
+        try:
+            outcome = asyncio.run(messages.stored_forwarded_items(ToolContext(api=RawApi(row), caller="mcp"), CHAT, MESSAGE_ID, None, **kwargs))
+        except ToolError as exc:
+            outcome = exc
+        _current, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    return outcome, peak
+
+
+@pytest.mark.parametrize("column", ["compress_content", "message_content"])
+def test_a_huge_declared_zstd_frame_in_either_column_is_never_allocated(column):
+    """The frame header declares 600 MB; streaming decodes only what the frame holds, within the cap."""
+
+    row = {"compress_content": None, "message_content": history_message(GOOD)}
+    row[column] = "0x" + _forged_history_frame(600 * 1024 * 1024).hex()
+    outcome, peak = _select(row)
+    assert peak < 16 * 1024 * 1024, f"peak {peak // (1024 * 1024)} MB"
+    assert isinstance(outcome, ToolError) or [i["fullmd5"] for i in outcome] == ["", hashlib.md5(SECRET).hexdigest()]
+
+
+@pytest.mark.parametrize("column", ["compress_content", "message_content"])
+def test_a_column_that_decodes_past_the_cap_refuses_the_row(column):
+    import zstandard
+
+    big = history_message(GOOD).replace("</msg>", " " * (2 * 1024 * 1024) + "</msg>").encode()
+    row = {"compress_content": None, "message_content": history_message(GOOD)}
+    row[column] = "0x" + zstandard.ZstdCompressor().compress(big).hex()  # small frame, 2 MiB of content
+    outcome, peak = _select(row)
+    assert isinstance(outcome, ToolError) and "too large" in str(outcome), outcome
+    assert peak < 8 * 1024 * 1024, f"peak {peak // (1024 * 1024)} MB"
+
+
+def test_oversized_hex_column_is_refused_before_conversion():
+    row = {"compress_content": None, "message_content": "0x" + "ab" * (3 * 1024 * 1024)}  # 3 MiB of bytes, 6M hex digits
+    outcome, peak = _select(row)
+    assert isinstance(outcome, ToolError) and peak < 1024 * 1024, (outcome, f"peak {peak // 1024} KB")
+
+
+def test_hex_column_within_the_cap_is_converted_without_a_regex_blowup():
+    row = {"compress_content": None, "message_content": "0x" + "ab" * (1024 * 1024 - 8)}  # just under the cap
+    outcome, peak = _select(row)
+    assert isinstance(outcome, ToolError) and peak < 8 * 1024 * 1024, (outcome, f"peak {peak // 1024} KB")
+
+
+def test_oversized_text_column_is_refused():
+    row = {"compress_content": None, "message_content": history_message(GOOD) + " " * (2 * 1024 * 1024)}
+    outcome, _peak = _select(row)
+    assert isinstance(outcome, ToolError)
+
+
+def test_ordinary_rows_select_within_the_bounds():
+    import zstandard
+
+    plain, _ = _select({"compress_content": None, "message_content": history_message(GOOD)})
+    packed, _ = _select({"compress_content": None,
+                         "message_content": "0x" + zstandard.ZstdCompressor().compress(history_message(GOOD).encode()).hex()})
+    for outcome in (plain, packed):
+        assert isinstance(outcome, list) and len(outcome) == 2 and outcome[1]["title"] == "b.txt", outcome
+    assert SECRET and OTHER_FILE  # fixtures used above

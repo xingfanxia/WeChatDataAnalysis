@@ -156,7 +156,8 @@ async def forwarded_items(context: ToolContext, username: str, message_id: str, 
                           account: Optional[str]) -> list[dict[str, str]]:
     """The items of a forwarded chat history for choosing a file or picture: from the stored row only."""
 
-    return await stored_forwarded_items(context, username, str(m.get("id") or message_id), account)
+    return await stored_forwarded_items(context, username, str(m.get("id") or message_id), account,
+                                        str(m.get("recordItem") or ""))
 
 
 async def read_picture(context: ToolContext, account: Optional[str], request: dict[str, Any]) -> tuple[bytes, str]:
