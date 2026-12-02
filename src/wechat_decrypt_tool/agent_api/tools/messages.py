@@ -46,23 +46,38 @@ RENDER_TYPES = [
 # --------------------------------------------------------------------------- backend calls
 
 
+def chat_tables(username: str) -> set[str]:
+    """Table names (lower case) the backend uses for a chat's messages: `Msg_<md5>` or `Chat_<md5>`."""
+
+    digest = hashlib.md5(str(username).encode("utf-8")).hexdigest()
+    return {f"msg_{digest}", f"chat_{digest}"}
+
+
 def check_message_in_chat(username: str, message_id: str) -> None:
     """Refuse a message id that names another chat's table.
 
     A message id is `<db>:<table>:<local id>`, and the table is `Msg_<md5(chat
-    username)>`. The backend reads the table named in the id, so without this
-    check a ref like `[[msg:<chat A>|<db>:Msg_<md5(B)>:<n>]]` would return chat
-    B's message under chat A's name, and the assistant's per-conversation scope
-    (which checks the chat in the ref) would not see it. Locally added messages
-    (`local:...`) are looked up per chat by the backend.
+    username)>` (`_resolve_msg_table_name`). The backend reads the table named in
+    the id, so without this check a ref like `[[msg:<chat A>|<db>:Msg_<md5(B)>:<n>]]`
+    would return chat B's message under chat A's name, and the assistant's
+    per-conversation scope (which checks the chat in the ref) would not see it.
+    The table must equal one of the chat's own names, not merely contain its
+    digest. Locally added messages (`local:...`) are looked up per chat by the
+    backend.
     """
 
     if str(message_id).startswith("local:"):
         return
     parts = str(message_id).split(":", 2)
     table = parts[1].strip().lower() if len(parts) == 3 else ""
-    if table and hashlib.md5(str(username).encode("utf-8")).hexdigest() not in table:
+    if table and table not in chat_tables(username):
         raise ToolError("That message id does not belong to the chat in the ref. Pass the [[msg:...]] tag exactly as a tool returned it.")
+
+
+HIDDEN_MESSAGE = (
+    "This message is hidden in the owner's app (hidden locally); its content, attachments and quoted text "
+    "are not available to tools."
+)
 
 
 async def _around(context: ToolContext, username: str, account: Optional[str], anchor_id: str, before: int, after: int):
@@ -76,6 +91,26 @@ async def _around(context: ToolContext, username: str, account: Optional[str], a
     if not (0 <= index < len(messages)) or str(messages[index].get("id")) != anchor_id:
         index = next((i for i, m in enumerate(messages) if str(m.get("id")) == anchor_id), -1)
     return messages, index
+
+
+async def load_ref(context: ToolContext, ref: Any, account: Optional[str], *, before: int = 0, after: int = 0):
+    """The one way ref-taking tools read a message: `(username, message_id, messages, anchor index)`.
+
+    Refuses a ref whose id names another chat's table, a missing message, and a
+    message the owner hid in this app: the backend still returns a hidden anchor
+    (content blanked, attachment fields kept) so the UI can draw its placeholder,
+    but no tool renders it, returns its fields or looks up its media or file.
+    """
+
+    username, message_id = parse_ref(ref)
+    messages, index = await _around(context, username, account, message_id, before, after)
+    if index < 0:
+        raise ToolError("Message not found for that ref.")
+    anchor = messages[index]
+    check_message_in_chat(username, str(anchor.get("id") or message_id))
+    if anchor.get("localHidden"):
+        raise ToolError(HIDDEN_MESSAGE)
+    return username, message_id, messages, index
 
 
 async def _month_counts(context: ToolContext, username: str, account: Optional[str], year: int, month: int) -> dict[str, int]:
@@ -159,6 +194,8 @@ class _Filter:
         return bool(self.types or self.sender or self.sender_is_me)
 
     def keep(self, m: dict[str, Any]) -> bool:
+        if m.get("localHidden"):  # a hidden anchor the backend returned for positioning; never listed
+            return False
         if self.types and str(m.get("renderType") or "") not in self.types:
             return False
         if self.sender_is_me and not m.get("isSent"):
@@ -431,12 +468,12 @@ def _messages_result(chat: Chat, msgs: list[dict[str, Any]], *, more: bool, next
 )
 async def get_message_context(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
     account = account_arg(context, arguments)
-    username, message_id = parse_ref(arguments.get("ref"))
     before = int_arg(arguments, "before", 15, 0, 100)
     after = int_arg(arguments, "after", 15, 0, 100)
-    messages, index = await _around(context, username, account, message_id, before, after)
-    if index < 0:
-        raise ToolError("Message not found for that ref.")
+    username, message_id, messages, index = await load_ref(context, arguments.get("ref"), account, before=before, after=after)
+    anchor = messages[index]
+    messages = [m for m in messages if m is anchor or not m.get("localHidden")]
+    index = messages.index(anchor)
     chat = await chat_for_username(context, username, account=account)
     lines = [f"Chat: {chat.describe()} ({local_tz_label()})"]
     for i, m in enumerate(messages):
@@ -472,10 +509,7 @@ async def get_message_context(context: ToolContext, arguments: dict[str, Any]) -
 )
 async def get_message(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
     account = account_arg(context, arguments)
-    username, message_id = parse_ref(arguments.get("ref"))
-    messages, index = await _around(context, username, account, message_id, 0, 0)
-    if index < 0:
-        raise ToolError("Message not found for that ref.")
+    username, message_id, messages, index = await load_ref(context, arguments.get("ref"), account)
     m = messages[index]
     chat = await chat_for_username(context, username, account=account)
     render_type = str(m.get("renderType") or "")

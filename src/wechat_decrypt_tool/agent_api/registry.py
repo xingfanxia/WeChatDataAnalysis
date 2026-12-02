@@ -55,6 +55,15 @@ class ToolContext:
     account: Optional[str] = None
     # "mcp" | "assistant" | "task" — for logging and per-caller limits.
     caller: str = "mcp"
+    # Reads a picture from files on this computer: `local_media.read_local_picture` unless a test injects one.
+    pictures: Optional[Callable[..., tuple[bytes, str]]] = None
+
+    def read_picture(self, account: Optional[str], **kwargs: Any) -> tuple[bytes, str]:
+        if self.pictures is not None:
+            return self.pictures(account, **kwargs)
+        from .local_media import read_local_picture
+
+        return read_local_picture(account, **kwargs)
 
 
 ToolHandler = Callable[[ToolContext, dict[str, Any]], Awaitable[ToolResult]]
@@ -143,8 +152,24 @@ def _check_arguments(spec: ToolSpec, arguments: dict[str, Any]) -> None:
         )
 
 
+# Absolute local paths (`/Users/...`, `/private/...`, `~/...`) in error text, including following space-separated
+# pieces that still contain `/` (an unquoted path with spaces); API routes (`/api/...`, `/mcp`) and URLs
+# (`https://host/...`) are left alone.
+_LOCAL_PATH_RE = re.compile(
+    r"(?<![\w.:/~-])(?:~|/(?!api/|mcp\b))[^\s'\"<>|,;()\[\]]*/[^\s'\"<>|,;()\[\]]*(?:\s+[^\s'\"<>|,;()\[\]]*/[^\s'\"<>|,;()\[\]]*)*"
+)
+_QUOTED_PATH_RE = re.compile(r"""(['"])(?:~|/(?!api/|mcp\b))[^'"\n]*\1""")
+
+
+def redact_paths(text: str) -> str:
+    """Error text without local file-system paths (they name the user, the account and folder layout)."""
+
+    text = _QUOTED_PATH_RE.sub("<path>", str(text or ""))
+    return _LOCAL_PATH_RE.sub("<path>", text)
+
+
 async def call_tool(name: str, arguments: Optional[dict[str, Any]], context: ToolContext) -> ToolResult:
-    """Run a tool. Never raises: failures come back as `is_error` results."""
+    """Run a tool. Never raises: failures come back as `is_error` results, with local paths removed."""
 
     spec = get_tool(name)
     if spec is None:
@@ -154,9 +179,13 @@ async def call_tool(name: str, arguments: Optional[dict[str, Any]], context: Too
         _check_arguments(spec, args)
         return await spec.handler(context, args)
     except ToolError as exc:
-        return ToolResult(text=str(exc), is_error=True)
+        return ToolResult(text=redact_paths(str(exc)), is_error=True)
     except InternalApiError as exc:
-        return ToolResult(text=str(exc), is_error=True)
+        return ToolResult(text=redact_paths(str(exc)), is_error=True)
+    except OSError as exc:
+        logger.exception("[agent-api] tool failed name=%s caller=%s", name, context.caller)
+        # OSError messages carry the file name; report only the kind of failure.
+        return ToolResult(text=f"Tool {name} failed: {type(exc).__name__} ({exc.strerror or 'file error'})", is_error=True)
     except Exception as exc:
         logger.exception("[agent-api] tool failed name=%s caller=%s", name, context.caller)
-        return ToolResult(text=f"Tool {name} failed: {type(exc).__name__}: {exc}", is_error=True)
+        return ToolResult(text=redact_paths(f"Tool {name} failed: {type(exc).__name__}: {exc}"), is_error=True)

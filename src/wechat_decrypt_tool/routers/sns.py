@@ -2451,7 +2451,7 @@ def _fork_post_tids(post_id: Optional[str]) -> list[int]:
     text = str(post_id or "").strip()
     if not text:
         return []
-    if not text.isdigit() or len(text) > 20 or int(text) > 0xFFFFFFFFFFFFFFFF:
+    if not re.fullmatch(r"[0-9]{1,20}", text) or int(text) > 0xFFFFFFFFFFFFFFFF:  # ASCII digits only
         raise HTTPException(status_code=400, detail="Invalid post_id.")
     value = int(text)
     return sorted({_to_signed_i64(value)} | ({value} if value < 0x8000000000000000 else set()))

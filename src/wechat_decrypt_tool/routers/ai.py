@@ -16,11 +16,10 @@ from typing import Any, Optional
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
-from ..ai.agent import tool_label
+from ..ai.agent import assistant_tools, tool_label
 from ..ai.llm import LLMError, ToolDef, build_client
 from ..ai.service import SERVICE, ServiceError
 from ..ai.settings import SETTINGS, SettingsError
-from ..agent_api.registry import list_tools
 
 _LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
 
@@ -65,7 +64,7 @@ async def ai_status() -> dict[str, Any]:
         "configured": SETTINGS.is_configured(),
         "providers": len(providers),
         "default_provider": SETTINGS.public_provider(default) if default else None,
-        "tools": len(list_tools()),
+        "tools": len(assistant_tools()),
     }
 
 
@@ -74,7 +73,7 @@ async def ai_tools() -> dict[str, Any]:
     return {
         "tools": [
             {"name": spec.name, "title": spec.title, "label": tool_label(spec), "read_only": spec.read_only}
-            for spec in list_tools()
+            for spec in assistant_tools()
         ]
     }
 
@@ -114,6 +113,19 @@ async def update_provider(provider_id: str, body: dict[str, Any] = Body(...)) ->
 @router.delete("/settings/providers/{provider_id}", summary="删除服务商")
 async def delete_provider(provider_id: str) -> dict[str, Any]:
     SETTINGS.delete(provider_id)
+    return {"settings": SETTINGS.public_settings()}
+
+
+@router.put("/settings/share-file-text", summary="是否允许把文件正文发给服务商（默认关闭）")
+async def set_share_file_text(request: Request, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+    from ..agent_api.internal_api import is_internal_scope
+
+    if is_internal_scope(request.scope):  # fork: an agent tool can never change what the assistant may send
+        raise HTTPException(status_code=403, detail="这个设置只能在本机界面里修改。")
+    enabled = body.get("enabled")
+    if not isinstance(enabled, bool):
+        raise HTTPException(status_code=400, detail="`enabled` must be true or false.")
+    SETTINGS.set_share_file_text(enabled)
     return {"settings": SETTINGS.public_settings()}
 
 

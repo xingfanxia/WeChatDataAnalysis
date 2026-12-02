@@ -44,16 +44,33 @@ class ToolRunner(Protocol):
     async def call(self, name: str, arguments: dict[str, Any]) -> ToolResult: ...
 
 
-class RegistryTools:
-    """The real tool set: whatever is registered in `agent_api` at call time."""
+# Tools that return the text of a file's body. The assistant gets them only when the owner allowed sending
+# file text to the provider (AI settings, off by default); MCP clients are the owner's own choice.
+FILE_TEXT_TOOLS = frozenset({"wechat_read_file", "wechat_get_favorite_attachment"})
 
-    def __init__(self, *, account: Optional[str], caller: str = "assistant", api: Optional[InternalApi] = None):
+
+def assistant_tools(share_file_text: Optional[bool] = None) -> list[ToolSpec]:
+    if share_file_text is None:
+        from .settings import SETTINGS
+
+        share_file_text = SETTINGS.share_file_text()
+    return [spec for spec in list_tools() if share_file_text or spec.name not in FILE_TEXT_TOOLS]
+
+
+class RegistryTools:
+    """The real tool set: whatever is registered in `agent_api` at call time, minus file text unless allowed."""
+
+    def __init__(self, *, account: Optional[str], caller: str = "assistant", api: Optional[InternalApi] = None,
+                 share_file_text: Optional[bool] = None):
         self.context = ToolContext(api=api or InternalApi(), account=account or None, caller=caller)
+        self.share_file_text = share_file_text
 
     def list(self) -> list[ToolSpec]:
-        return list_tools()
+        return assistant_tools(self.share_file_text)
 
     async def call(self, name: str, arguments: dict[str, Any]) -> ToolResult:
+        if name not in {spec.name for spec in self.list()}:
+            return ToolResult(text=f"Tool {name} is not available to the assistant.", is_error=True)
         return await call_tool(name, arguments, self.context)
 
 

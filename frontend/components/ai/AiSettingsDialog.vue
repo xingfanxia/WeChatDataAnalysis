@@ -9,6 +9,10 @@
         <ShieldCheck :size="15" aria-hidden="true" />
         <span>你的问题，以及助手为回答而查到的聊天消息，会发送给下面配置的服务商。API Key 只保存在本机的 <code>output/ai/</code> 目录，界面上只显示掩码。</span>
       </p>
+      <label class="ai-settings-check ai-settings-share" data-testid="ai-share-file-text">
+        <input type="checkbox" :checked="!!ai.settings?.share_file_text" :disabled="sharing" @change="toggleShareFileText($event.target.checked)" />
+        <span>允许助手读取文件正文。开启后，助手可以打开聊天里发的文件和收藏里的文件（文本、PDF、Word、Excel、PowerPoint），读到的文字会和其他查询结果一起发送给服务商。关闭时（默认）助手只能看到文件名和大小。<span v-if="shareMessage" class="ai-settings-share-note">{{ shareMessage }}</span></span>
+      </label>
 
       <div class="ai-settings-body">
         <aside class="ai-settings-list" aria-label="服务商">
@@ -253,6 +257,21 @@ const fetchModels = async () => {
   }
 }
 
+const sharing = ref(false)
+const shareMessage = ref('')
+const toggleShareFileText = async (enabled) => {
+  sharing.value = true
+  shareMessage.value = ''
+  try {
+    ai.applySettings(await ai.api.setShareFileText(enabled))
+    shareMessage.value = enabled ? '已开启。' : '已关闭。'
+  } catch (error) {
+    shareMessage.value = error.message
+  } finally {
+    sharing.value = false
+  }
+}
+
 const makeDefault = async () => {
   ai.applySettings(await ai.api.setDefaultProvider(form.value.id))
   message.value = { tone: 'ok', text: '已设为默认服务商。' }
@@ -292,6 +311,8 @@ watch(() => props.open, async (open) => {
 .ai-settings-privacy { display: flex; flex: none; gap: 8px; margin: 0 20px 12px; padding: 9px 12px; border-radius: 6px; background: var(--app-surface-soft); color: var(--app-text-secondary); font-size: 12.5px; line-height: 1.6; }
 .ai-settings-privacy svg { flex: none; margin-top: 2px; color: var(--app-accent); }
 .ai-settings-privacy code { font-size: 12px; }
+.ai-settings-share { flex: none; margin: 0 20px 12px; }
+.ai-settings-share-note { margin-left: 6px; color: var(--app-accent); }
 .ai-settings-body { display: flex; flex: 1; min-height: 0; border-top: 1px solid var(--app-border-soft); }
 .ai-settings-list { display: flex; flex: 0 0 220px; flex-direction: column; gap: 2px; overflow-y: auto; padding: 10px; border-right: 1px solid var(--app-border-soft); background: var(--app-surface-soft); }
 .ai-settings .ai-settings-provider { flex-direction: column; align-items: flex-start; gap: 2px; width: 100%; padding: 8px 10px; border-radius: 6px; text-align: left; }

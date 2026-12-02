@@ -9,11 +9,10 @@ and the assistant's per-conversation scope.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
-import os
 import time
 import zipfile
-from pathlib import Path
 from typing import Any, Optional
 
 import pytest
@@ -22,13 +21,16 @@ from wechat_decrypt_tool.agent_api import file_text, local_files
 from wechat_decrypt_tool.agent_api.internal_api import InternalApiError
 from wechat_decrypt_tool.agent_api.registry import ToolContext, call_tool, get_tool, list_tools, message_ref
 
-from tests.test_agent_tools import ALICE, BOB, GROUP, GROUP_TABLE, FakeApi, _msg
+from tests.test_agent_tools import ALICE, BOB, GROUP, GROUP_TABLE, FakeApi, _msg, fake_pictures
 
 NEW_TOOLS = {"wechat_get_moment_image", "wechat_read_file", "wechat_get_favorite_attachment"}
 POST_ID = "14123456789012345678"  # above 2**63: stored signed in sns.db
-FILE_MD5 = "d" * 32
-RECORD_FILE_MD5 = "e" * 32
-FAV_FILE_MD5 = "f" * 32
+REPORT = "report body: 第一行 fixture\nsecond line\n".encode("utf-8")
+MINUTES = b"minutes of the forwarded file, 40 bytes!"
+NOTES = b"favorite notes fixture"
+FILE_MD5 = hashlib.md5(REPORT).hexdigest()
+RECORD_FILE_MD5 = hashlib.md5(MINUTES).hexdigest()
+FAV_FILE_MD5 = hashlib.md5(NOTES).hexdigest()
 OUTSIDE_MD5 = "1" * 32
 LINK_MD5 = "2" * 32
 BIG_MD5 = "3" * 32
@@ -171,7 +173,11 @@ class CoverageApi(FakeApi):
 
 def run(name: str, args: dict[str, Any], api: Optional[FakeApi] = None, caller: str = "mcp"):
     api = api or CoverageApi()
-    return asyncio.run(call_tool(name, args, ToolContext(api=api, caller=caller))), api
+    return asyncio.run(call_tool(name, args, ToolContext(api=api, caller=caller, pictures=fake_pictures(api)))), api
+
+
+def picture_requests(api: FakeApi) -> list[dict[str, Any]]:
+    return [request for kind, request in api.calls if kind == "picture"]
 
 
 def media_calls(api: FakeApi) -> list[tuple[str, dict[str, Any]]]:
@@ -191,14 +197,13 @@ def wechat_files(tmp_path, monkeypatch):
     month.mkdir(parents=True)
     secret = tmp_path / "secret.txt"
     secret.write_text("TOP-SECRET-OUTSIDE")
-    (month / "report.txt").write_text("report body: 第一行 fixture\nsecond line\n", encoding="utf-8")
-    (month / "minutes.txt").write_text("copy found by md5 in msg/file", encoding="utf-8")
-    import hashlib
+    (month / "report.txt").write_bytes(REPORT)
+    (month / "minutes.txt").write_bytes(MINUTES)  # the same file, also reachable by its md5
 
     record = wxid_dir / "msg" / "attach" / hashlib.md5(GROUP.encode()).hexdigest() / "2026-11" / "Rec" / "0123456789abcdef" / "F" / "2"
     record.mkdir(parents=True)
-    (record / "minutes.txt").write_text("minutes of the forwarded file, 40 bytes!", encoding="utf-8")
-    (month / "notes.txt").write_text("favorite notes fixture", encoding="utf-8")
+    (record / "minutes.txt").write_bytes(MINUTES)
+    (month / "notes.txt").write_bytes(NOTES)
     (month / "link.txt").symlink_to(secret)
     (month / "big.txt").write_bytes(b"x" * (file_text.MAX_FILE_BYTES + 10))
     paths = {
@@ -219,8 +224,9 @@ def wechat_files(tmp_path, monkeypatch):
     monkeypatch.setattr(media_helpers, "_resolve_account_wxid_dir", lambda a: wxid_dir)
     monkeypatch.setattr(media_helpers, "_resolve_media_path_for_kind", resolve)
     # Parse in-process here; one test below goes through the real worker process.
-    monkeypatch.setattr(file_text, "extract_cached", lambda key, data, name: file_text.extract_text(data, name))
-    return {"paths": paths, "lookups": lookups, "secret": secret, "month": month, "record": record}
+    monkeypatch.setattr(file_text, "extract_cached", lambda key, data, name, **kw: file_text.extract_text(data, name))
+    return {"paths": paths, "lookups": lookups, "secret": secret, "month": month, "record": record, "wxid": wxid_dir,
+            "account_dir": account_dir}
 
 
 # --------------------------------------------------------------------------- registry contract
@@ -276,7 +282,7 @@ def test_list_moments_numbers_media_and_points_at_the_photo_tool():
 def test_moment_photo_uses_the_stored_thumbnail_like_the_grid():
     result, api = run("wechat_get_moment_image", {"post_id": POST_ID})
     assert not result.is_error, result.text
-    assert len(result.images) == 1 and result.images[0].mime_type == "image/png"
+    assert len(result.images) == 1 and result.images[0].mime_type == "image/jpeg"  # always re-encoded
     assert "Photo #1 of 3" in result.text and "WeChat's cache on this computer" in result.text
     timeline = [p for path, p in api.calls if path == "/api/sns/timeline"]
     assert timeline == [{"post_id": POST_ID, "limit": 5}]
@@ -402,8 +408,7 @@ def test_video_message_cover_and_length():
     result, _ = run("wechat_get_image", {"ref": ref}, api)
     assert not result.is_error, result.text
     assert "Video cover" in result.text and "1:15 long, 3.0 MB" in result.text
-    path, params = media_calls(api)[-1]
-    assert path == "/api/chat/media/video_thumb" and params["md5"] == "9" * 32
+    assert picture_requests(api)[-1] == {"kind": "video_thumb", "md5s": ["9" * 32], "file_id": "", "username": GROUP}
     details, _ = run("wechat_get_message", {"ref": ref}, api)
     assert "Video: 1:15 long, 3.0 MB" in details.text
 
@@ -428,15 +433,15 @@ def test_forwarded_picture_is_located_like_the_history_window():
     ref = message_ref(GROUP, api.history["id"])
     result, _ = run("wechat_get_image", {"ref": ref, "item": 2}, api)
     assert not result.is_error, result.text
-    path, params = media_calls(api)[-1]
-    assert path == "/api/chat/media/image"
-    assert params["md5"] == "a" * 32 and params["record_index"] == "1" and params["server_id"] == "77001"
-    assert params["record_attach"] == GROUP_TABLE[4:] and params["file_size"] == "2048"
-    assert not any("api/access" in str(v) for v in params.values())  # the item's URL is never used
+    from wechat_decrypt_tool.agent_api.local_media import RecordHint
+
+    request = picture_requests(api)[-1]
+    assert request == {"kind": "image", "md5s": ["a" * 32], "username": GROUP, "record": RecordHint(index=1, size=2048)}
+    assert "server_id" not in str(request) and "api/access" not in str(request)  # no stored server id, no URL
 
     video, _ = run("wechat_get_image", {"ref": ref, "item": 4}, api)
     assert not video.is_error and "video: 0:42 long" in video.text
-    assert media_calls(api)[-1][0] == "/api/chat/media/video_thumb"
+    assert picture_requests(api)[-1]["kind"] == "video_thumb"
 
     for args, message in (({"ref": ref, "item": 1}, "not a picture"), ({"ref": ref, "item": 9}, "has 4 items"),
                           ({"ref": message_ref(GROUP, api.file["id"]), "item": 1}, "only for forwarded")):
@@ -461,6 +466,8 @@ def test_read_file_pages_with_offset(wechat_files):
     long_text = "".join(f"line {i:05d}\n" for i in range(3000))  # 33,000 characters
     (wechat_files["month"] / "report.txt").write_text(long_text)
     api = CoverageApi()
+    api.file["fileMd5"] = hashlib.md5(long_text.encode()).hexdigest()
+    wechat_files["paths"][api.file["fileMd5"]] = wechat_files["month"] / "report.txt"
     ref = message_ref(GROUP, api.file["id"])
     first, _ = run("wechat_read_file", {"ref": ref, "max_chars": 1000}, api)
     assert "line 00000" in first.text and "offset=1000" in first.text
@@ -477,9 +484,9 @@ def test_read_file_inside_forwarded_history(wechat_files):
     wrong, _ = run("wechat_read_file", {"ref": ref, "item": 2}, api)
     assert wrong.is_error and "not a file" in wrong.text
 
-    (wechat_files["record"] / "minutes.txt").write_text("a different size now")  # size must match the stored size
+    (wechat_files["record"] / "minutes.txt").unlink()  # not under Rec: the md5 lookup, verified the same way
     fallback, _ = run("wechat_read_file", {"ref": ref, "item": 3}, api)
-    assert not fallback.is_error and "copy found by md5" in fallback.text
+    assert not fallback.is_error and "minutes of the forwarded file" in fallback.text
     assert wechat_files["lookups"][-1] == ("file", RECORD_FILE_MD5, GROUP)
 
 
@@ -491,31 +498,53 @@ def test_forwarded_file_name_and_symlink_refusals(wechat_files):
     (record / "minutes.txt").symlink_to(wechat_files["secret"])
     api.history["recordItem"] = RECORD_XML.replace("<datasize>40</datasize>", "<datasize>18</datasize>")
     linked, _ = run("wechat_read_file", {"ref": ref, "item": 3}, api)
-    assert "TOP-SECRET-OUTSIDE" not in linked.text  # the symlink is skipped; the md5 copy in msg/file is read
-    assert "copy found by md5" in linked.text
+    assert "TOP-SECRET-OUTSIDE" not in linked.text  # the symlink is never followed
     api.history["recordItem"] = RECORD_XML.replace("<datatitle>minutes.txt</datatitle>", "<datatitle>../../../../secret.txt</datatitle>")
     sneaky, _ = run("wechat_read_file", {"ref": ref, "item": 3}, api)
     assert sneaky.is_error and "TOP-SECRET-OUTSIDE" not in sneaky.text
     with pytest.raises(Exception) as caught:
-        local_files.read_record_file(None, username=GROUP, index=2, name="../secret.txt", size=None)
+        local_files.read_record_file(None, username=GROUP, index=2, name="../secret.txt", size=18)
     assert "no usable file name" in str(caught.value)
 
-    # A record directory that is a symlink out of the chat's folder is refused after resolving.
+    # A record directory that is a symlink out of the chat's folder is never entered.
     outside = wechat_files["secret"].parent / "elsewhere"
     (outside / "F" / "2").mkdir(parents=True)
-    (outside / "F" / "2" / "minutes.txt").write_text("OUTSIDE-RECORD")
+    (outside / "F" / "2" / "minutes.txt").write_bytes(b"OUTSIDE-RECORD")
     (record.parent.parent.parent / "ffffffffffffffff").symlink_to(outside)
     (record / "minutes.txt").unlink()
     with pytest.raises(Exception) as caught:
-        local_files.read_record_file(None, username=GROUP, index=2, name="minutes.txt", size=None, month_hint="2026-11")
-    assert "outside WeChat's file folder" in str(caught.value)
+        local_files.read_record_file(None, username=GROUP, index=2, name="minutes.txt", size=len(b"OUTSIDE-RECORD"),
+                                     month_hint="2026-11")
+    assert "not on this computer" in str(caught.value)
+
+
+def test_symlinked_ancestor_or_root_folder_is_never_followed(wechat_files, tmp_path):
+    """msg/file itself, or a month folder below it, replaced by a symlink: refused, nothing read."""
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "report.txt").write_bytes(REPORT)  # even the right bytes are not read through a link
+    month = wechat_files["month"]
+    real_month = month.with_name("2026-11-real")
+    month.rename(real_month)
+    month.symlink_to(elsewhere)
+    api = CoverageApi()
+    result, _ = run("wechat_read_file", {"ref": message_ref(GROUP, api.file["id"])}, api)
+    assert result.is_error and "symbolic link" in result.text and "report body" not in result.text
+    month.unlink()
+    file_root = month.parent
+    file_root.rename(file_root.with_name("file-real"))
+    file_root.symlink_to(elsewhere.parent)
+    result, _ = run("wechat_read_file", {"ref": message_ref(GROUP, api.file["id"])}, api)
+    assert result.is_error and "report body" not in result.text
+    assert str(tmp_path) not in result.text  # no local paths in errors
 
 
 @pytest.mark.parametrize(
     "md5, message",
     [
-        (OUTSIDE_MD5, "outside WeChat's file folder"),
-        (LINK_MD5, "outside WeChat's file folder"),
+        (OUTSIDE_MD5, "outside WeChat's folder"),
+        (LINK_MD5, "symbolic link"),
         (BIG_MD5, "not read"),
         ("4" * 32, "not on this computer"),
         ("not-an-md5", "no file checksum"),
@@ -548,22 +577,11 @@ def test_read_file_through_the_worker_process(wechat_files, monkeypatch):
     assert "report body" in result.text
 
 
-def test_local_file_is_checked_again_after_opening(wechat_files, monkeypatch):
-    """A file swapped between the containment check and open() is refused."""
-
-    real_open = os.open
-
-    def swapping_open(path, flags, *args, **kwargs):
-        target = Path(path)
-        if target.name == "report.txt":
-            target.unlink()
-            target.write_text("swapped")
-        return real_open(path, flags, *args, **kwargs)
-
-    monkeypatch.setattr(local_files.os, "open", swapping_open)
-    with pytest.raises(Exception) as caught:
-        local_files.read_attachment_file(None, md5=FILE_MD5, username=GROUP)
-    assert "changed while it was being opened" in str(caught.value)
+def test_file_on_disk_that_does_not_match_the_message_checksum_is_refused(wechat_files):
+    api = CoverageApi()
+    (wechat_files["month"] / "report.txt").write_bytes(b"same name, other content")
+    result, _ = run("wechat_read_file", {"ref": message_ref(GROUP, api.file["id"])}, api)
+    assert result.is_error and "checksum differs" in result.text and "other content" not in result.text
 
 
 # --------------------------------------------------------------------------- favorites
@@ -579,13 +597,13 @@ def test_favorites_listing_numbers_attachments():
 
 def test_favorite_picture_and_file(wechat_files):
     api = CoverageApi()
-    api.media_bytes = {"b" * 32: _png((50, 50))}
+    api.image_bytes = _png((50, 50))
     picture, _ = run("wechat_get_favorite_attachment", {"favorite_id": 7, "attachment": 1}, api)
     assert not picture.is_error, picture.text
     assert picture.images and "(picture)" in picture.text
-    path, params = media_calls(api)[-1]
-    assert path == "/api/chat/media/image" and params["md5"] == "b" * 32 and params["username"] == ALICE
-    assert "api/keys" not in str(params)
+    request = picture_requests(api)[-1]
+    assert request == {"kind": "image", "md5s": ["b" * 32, "c" * 32], "username": ALICE}
+    assert "api/keys" not in str(request)
 
     note, _ = run("wechat_get_favorite_attachment", {"favorite_id": 7, "attachment": 2}, api)
     assert not note.is_error and "favorite notes fixture" in note.text
@@ -625,7 +643,7 @@ def test_assistant_in_scope_ref_naming_another_chats_table_is_refused(wechat_fil
     from wechat_decrypt_tool.ai.agent import RegistryTools
 
     api = CoverageApi()
-    tools = RegistryTools(account=None, api=api)
+    tools = RegistryTools(account=None, api=api, share_file_text=True)
     tools.context = ToolContext(api=api, caller="assistant")
     alice_table = "Msg_" + __import__("hashlib").md5(ALICE.encode()).hexdigest()
     result = asyncio.run(tools.call("wechat_read_file", {"ref": f"[[msg:{GROUP}|message_0:{alice_table}:3]]"}))
@@ -765,7 +783,10 @@ def test_xml_with_a_dtd_is_refused_without_expanding_entities():
         ']>' f"<w:document {W}><w:body><w:p><w:r><w:t>&lol2;</w:t></w:r></w:p></w:body></w:document>"
     )
     result = file_text.extract_text(_zip({"word/document.xml": laughs}), "bomb.docx")
-    assert not result["ok"] and "document type declaration" in result["message"]
+    assert not result["ok"] and "document type or entity declaration" in result["message"]
+    utf16 = ('<?xml version="1.0" encoding="UTF-16"?>' + laughs.split("?>", 1)[1]).encode("utf-16")
+    result = file_text.extract_text(_zip({"word/document.xml": utf16}), "bomb16.docx")
+    assert not result["ok"] and "document type or entity declaration" in result["message"]
     external = f'<!DOCTYPE x [<!ENTITY ext SYSTEM "file:///etc/passwd">]><w:document {W}><w:body><w:p><w:r><w:t>&ext;</w:t></w:r></w:p></w:body></w:document>'
     result = file_text.extract_text(_zip({"word/document.xml": external}), "ext.docx")
     assert not result["ok"] and "root:" not in str(result)
@@ -813,21 +834,16 @@ def test_plain_text_input_and_output_caps(monkeypatch):
     assert any("Only the first 1000 bytes" in n for n in result["notes"])
 
 
-def _slow_target(connection, data, name):
-    time.sleep(60)
-
-
-def _crash_target(connection, data, name):
-    os._exit(3)
-
-
-def test_worker_timeout_and_crash_are_contained():
+def test_worker_timeout_crash_and_memory_ceiling_are_enforced():
     started = time.monotonic()
-    result = file_text.extract_in_worker(b"x", "a.txt", timeout=1.5, target=_slow_target)
-    assert not result["ok"] and "longer than" in result["message"]
-    assert time.monotonic() - started < 15
-    result = file_text.extract_in_worker(b"x", "a.txt", timeout=20, target=_crash_target)
-    assert not result["ok"] and "stopped unexpectedly" in result["message"]
+    slow = file_text.extract_in_worker(b"x", "a.txt", deadline=time.monotonic() + 1.5, selftest={"sleep_s": 60})
+    assert not slow["ok"] and "longer than" in slow["message"] and time.monotonic() - started < 10
+    crashed = file_text.extract_in_worker(b"x", "a.txt", selftest={"exit": True})
+    assert not crashed["ok"] and "stopped unexpectedly" in crashed["message"]
+    hog = file_text.extract_in_worker(b"x", "a.txt", memory_limit=256 * 1024 * 1024, selftest={"allocate_mb": 1024})
+    assert not hog["ok"] and "too much memory" in hog["message"]
+    fine = file_text.extract_in_worker(b"x", "a.txt", selftest={"allocate_mb": 64})
+    assert fine["ok"] and fine["text"] == "x"
 
 
 def test_worker_extracts_and_caches(monkeypatch):

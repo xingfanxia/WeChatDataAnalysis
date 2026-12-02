@@ -202,8 +202,9 @@ async def list_moments_authors(context: ToolContext, arguments: dict[str, Any]) 
 
 
 MOMENT_DEFAULT_MAX_DIMENSION = 1280
-_POST_ID_RE = re.compile(r"^\d{1,20}$")
-_MEDIA_ID_RE = re.compile(r"^[0-9A-Za-z_\-]{1,64}$")
+_POST_ID_RE = re.compile(r"^[0-9]{1,20}\Z")  # ASCII digits only
+_ASCII_NUMBER = re.compile(r"^[0-9]{1,12}\Z")
+_MEDIA_ID_RE = re.compile(r"^[0-9A-Za-z_\-]{1,64}\Z")
 _PARAM_MAX = 1024
 
 
@@ -320,9 +321,9 @@ def moment_media_params(post: dict[str, Any], index: int, *, original: bool, loc
     params: dict[str, Any] = {
         "account": account,
         "create_time": int(post.get("createTime") or 0) or None,
-        "width": width if width.isdigit() else None,
-        "height": height if height.isdigit() else None,
-        "total_size": total if total.isdigit() else None,
+        "width": width if _ASCII_NUMBER.match(width) else None,
+        "height": height if _ASCII_NUMBER.match(height) else None,
+        "total_size": total if _ASCII_NUMBER.match(total) else None,
         "idx": _size_group_index(media, index),
         "post_id": post_id if _POST_ID_RE.match(post_id) else None,
         "media_id": media_id if _MEDIA_ID_RE.match(media_id) else None,

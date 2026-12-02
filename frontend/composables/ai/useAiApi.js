@@ -87,6 +87,7 @@ export const createAiApi = (baseURL, fetchImpl = (...args) => globalThis.fetch(.
     updateProvider: (id, body) => request(`/ai/settings/providers/${encodeURIComponent(id)}`, { method: 'PUT', body }),
     deleteProvider: (id) => request(`/ai/settings/providers/${encodeURIComponent(id)}`, { method: 'DELETE' }),
     setDefaultProvider: (id) => request('/ai/settings/default', { method: 'PUT', body: { provider_id: id } }),
+    setShareFileText: (enabled) => request('/ai/settings/share-file-text', { method: 'PUT', body: { enabled: !!enabled } }),
     testProvider: (id, model) => request(`/ai/settings/providers/${encodeURIComponent(id)}/test`, { method: 'POST', body: { model } }),
     fetchModels: (id) => request(`/ai/settings/providers/${encodeURIComponent(id)}/models`, { method: 'POST' }),
     conversations: (q) => request(`/ai/conversations${qs({ q })}`),

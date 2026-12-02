@@ -218,9 +218,14 @@ class SettingsStore:
         return providers, default_id
 
     def _save(self, providers: list[Provider], default_id: str) -> None:
+        raw = _read_json(self.settings_path, {})
         _write_private(
             self.settings_path,
-            {"default_provider_id": default_id, "providers": [asdict(p) for p in providers]},
+            {
+                "default_provider_id": default_id,
+                "providers": [asdict(p) for p in providers],
+                "share_file_text": bool(isinstance(raw, dict) and raw.get("share_file_text") is True),
+            },
         )
 
     def _keys(self) -> dict[str, str]:
@@ -261,6 +266,23 @@ class SettingsStore:
             raise SettingsError(f"服务商「{provider.name}」还没有填写 API Key。")
         return provider, key
 
+    def share_file_text(self) -> bool:
+        """Whether the assistant may read file bodies (chat and Favorites files) and send their text to the provider.
+
+        Off unless the owner turned it on in the local UI (fork; docs/fork/ai-assistant.md).
+        """
+
+        with self._lock:
+            raw = _read_json(self.settings_path, {})
+        return bool(isinstance(raw, dict) and raw.get("share_file_text") is True)
+
+    def set_share_file_text(self, enabled: bool) -> None:
+        with self._lock:
+            raw = _read_json(self.settings_path, {})
+            raw = raw if isinstance(raw, dict) else {}
+            raw["share_file_text"] = bool(enabled)
+            _write_private(self.settings_path, raw)
+
     def is_configured(self) -> bool:
         with self._lock:
             providers, _ = self._load()
@@ -282,6 +304,7 @@ class SettingsStore:
             "default_provider_id": default_id,
             "providers": [self.public_provider(p) for p in providers],
             "configured": self.is_configured(),
+            "share_file_text": self.share_file_text(),
             "presets": {
                 "anthropic": {"base_url": ANTHROPIC_BASE_URL, "models": ANTHROPIC_MODELS},
                 "openai": OPENAI_TEMPLATES,
