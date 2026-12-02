@@ -59,8 +59,9 @@ CPU_MODEL = ModelSpec(
 
 # Apple GPU (PyTorch MPS, extra `semantic-search-gpu`). Chosen by measurement on this
 # Mac: best meaning-level recall among the candidates whose full build fits in about an
-# hour on the GPU. Queries carry the one-sentence task instruction the model card requires;
-# documents take no prefix.
+# hour on the GPU. The model card requires a one-sentence task instruction on queries and
+# none on documents; this task's own instruction beat the card's web-search example on the
+# full index (docs/fork/semantic-search.md). Changing it needs no rebuild.
 GPU_MODEL = ModelSpec(
     key="multilingual-e5-large-instruct",
     repo_id="intfloat/multilingual-e5-large-instruct",
@@ -70,7 +71,7 @@ GPU_MODEL = ModelSpec(
     dim=1024,
     pooling="mean",
     max_length=512,
-    query_prefix="Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: ",
+    query_prefix="Instruct: Given a description of a conversation, retrieve the chat messages that match it\nQuery: ",
     licence="MIT",
     runtime="torch",
     dtype="float16",

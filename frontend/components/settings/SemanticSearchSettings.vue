@@ -19,9 +19,9 @@
           想不起关键词时，用一句话描述那段对话也能找到，AI 助手和 MCP 也会用它。模型、索引和查询都在这台电脑上完成，聊天内容不会发出去。
         </div>
         <div class="mt-2 flex flex-wrap gap-1.5 text-[10px] text-[var(--app-text-secondary)]">
-          <span :class="chipClass">首次构建约 1 小时 CPU</span>
-          <span :class="chipClass">索引约 1 GB 磁盘</span>
-          <span :class="chipClass">使用时约 1 GB 内存，空闲 {{ view.idleMinutes }} 分钟后释放</span>
+          <span :class="chipClass">{{ view.runtime.chips[0] }}</span>
+          <span :class="chipClass">{{ view.runtime.chips[1] }}</span>
+          <span :class="chipClass">{{ view.runtime.chips[2] }}，空闲 {{ view.idleMinutes }} 分钟后释放</span>
         </div>
       </div>
 
@@ -34,7 +34,10 @@
               <span :class="badgeClass(view.model.state)" data-testid="semantic-model-state">{{ view.model.label }}</span>
             </div>
             <div class="mt-0.5 text-[11px] leading-relaxed text-[var(--app-text-muted)]">
-              {{ modelName }}（{{ modelLicence }} 许可，约 164 MB）。下载源：{{ downloadSource }}，与语音模型共用，在「语音转文字」里切换。
+              {{ modelName }}（{{ modelLicence }} 许可{{ view.runtime.size ? `，${view.runtime.size}` : '' }}，在 {{ view.runtime.label }} 上运行）。下载源：{{ downloadSource }}，与语音模型共用，在「语音转文字」里切换。
+            </div>
+            <div v-if="view.runtime.hint" class="mt-0.5 text-[11px] leading-relaxed text-[var(--app-text-secondary)]" data-testid="semantic-runtime-hint">
+              {{ view.runtime.hint }}
             </div>
           </div>
           <button

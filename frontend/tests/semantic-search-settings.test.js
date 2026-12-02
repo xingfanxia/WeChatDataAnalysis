@@ -100,6 +100,24 @@ describe('semantic search settings view model', () => {
     expect(failed.canDownload).toBe(true)
   })
 
+  it('model line and cost chips follow the runtime; CPU on a Mac without the GPU extra says how to switch', () => {
+    const gpu = describeSemanticStatus({ model: { ...downloadedModel, runtime: 'gpu', sizeMb: 2290, selection: { gpuAvailable: true } } })
+    expect(gpu.runtime.label).toBe('Apple GPU')
+    expect(gpu.runtime.size).toBe('约 2.3 GB')
+    expect(gpu.runtime.chips.join(' ')).toContain('GPU')
+    expect(gpu.runtime.hint).toBe('')
+
+    const command = 'uv sync --no-editable --extra semantic-search-gpu'
+    const cpu = describeSemanticStatus({ model: { ...downloadedModel, runtime: 'cpu', sizeMb: 164, selection: { gpuAvailable: false, gpuInstallCommand: command } } })
+    expect(cpu.runtime.label).toBe('CPU')
+    expect(cpu.runtime.size).toBe('约 164 MB')
+    expect(cpu.runtime.chips[0]).toContain('CPU')
+    expect(cpu.runtime.hint).toContain(command)
+
+    // Packaged app or non-Apple machine: no install hint.
+    expect(describeSemanticStatus({ model: { ...downloadedModel, runtime: 'cpu', selection: { gpuAvailable: false } } }).runtime.hint).toBe('')
+  })
+
   it('formats', () => {
     expect(formatBytes(0)).toBe('0 B')
     expect(formatBytes(1536)).toBe('1.5 KB')

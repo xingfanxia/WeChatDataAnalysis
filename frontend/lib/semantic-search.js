@@ -104,6 +104,33 @@ const describeIndex = (index, build) => {
   }
 }
 
+// Measured costs per runtime (docs/fork/semantic-search.md, 「实测」).
+const RUNTIME_COSTS = {
+  cpu: { label: 'CPU', build: '首次构建约 1 小时（CPU）', disk: '索引约 1 GB 磁盘', memory: '使用时约 1 GB 内存' },
+  gpu: { label: 'Apple GPU', build: '首次构建约 1 小时（Apple GPU）', disk: '索引约 2 GB 磁盘', memory: '使用时约 3 GB 内存' },
+}
+
+const formatModelSize = (mb) => {
+  const value = Number(mb || 0)
+  if (!value) return ''
+  return value >= 1000 ? `约 ${(value / 1000).toFixed(1)} GB` : `约 ${Math.round(value)} MB`
+}
+
+const describeRuntime = (model) => {
+  const costs = RUNTIME_COSTS[model?.runtime === 'gpu' ? 'gpu' : 'cpu']
+  const selection = model?.selection || {}
+  const install = String(selection.gpuInstallCommand || '')
+  return {
+    label: costs.label,
+    size: formatModelSize(model?.sizeMb),
+    chips: [costs.build, costs.disk, costs.memory],
+    // Apple Silicon running from source without the GPU extra: say how to get the better model.
+    hint: costs.label === 'CPU' && install
+      ? `这台 Mac 可以在 GPU 上跑更准的模型：在仓库目录运行 ${install}，重启后端，再下载模型、重新构建索引。`
+      : '',
+  }
+}
+
 export const describeSemanticStatus = (status) => {
   const model = describeModel(status?.model)
   const index = describeIndex(status?.index, status?.build)
@@ -113,6 +140,7 @@ export const describeSemanticStatus = (status) => {
   return {
     model,
     index,
+    runtime: describeRuntime(status?.model),
     idleMinutes,
     autoUpdateText: auto.enabled === false
       ? '自动更新已关闭。'
