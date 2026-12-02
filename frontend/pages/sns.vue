@@ -908,6 +908,7 @@
                   <div><span>已复制媒体</span><strong>{{ exportJob.progress?.mediaCopied || 0 }}</strong></div>
                   <div><span>缺失媒体</span><strong>{{ exportJob.progress?.mediaMissing || 0 }}</strong></div>
                 </div>
+                <div v-if="snsExportMissingDetail" class="app-export-load-state" data-testid="sns-export-missing-detail">缺失媒体 {{ exportJob.progress?.mediaMissing || 0 }}（{{ snsExportMissingDetail }}）</div>
                 <div class="app-export-load-state">当前阶段：{{ snsExportPhaseLabel }}</div>
                 <div v-if="exportJob.warning" class="app-export-result app-export-result--warning" role="status">
                   <span>{{ exportJob.warning }}</span>
@@ -1135,6 +1136,7 @@ import { usePrivacyStore } from '~/stores/privacy'
 import { parseTextWithEmoji } from '~/lib/wechat-emojis'
 import { SNS_SETTING_USE_CACHE_KEY, readLocalBoolSetting } from '~/lib/desktop-settings'
 import { reportServerErrorFromError, reportServerErrorFromResponse } from '~/lib/server-error-logging'
+import { snsMissingMediaDetail } from '~/lib/sns-export-missing'
 import {
   buildSnsCommentEmojiSrc,
   getSnsLivePhotoSource,
@@ -1509,6 +1511,8 @@ const snsExportStatusLabel = computed(() => {
   if (status === 'cancelled') return '已取消'
   return '等待中'
 })
+
+const snsExportMissingDetail = computed(() => snsMissingMediaDetail(exportJob.value?.progress?.mediaMissingByKind))
 
 const snsExportPhaseLabel = computed(() => ({
   syncing: '同步最新数据',
