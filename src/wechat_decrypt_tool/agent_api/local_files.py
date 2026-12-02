@@ -9,9 +9,12 @@ the server finds the file from what WeChat stored for that attachment:
   under `<wxid dir>/msg/file`, and **the md5 of the bytes read must equal the
   recorded md5** (the resolver can return another chat's file of the same name);
 - a file inside a forwarded chat history: WeChat keeps it at
-  `<wxid dir>/msg/attach/<md5(chat)>/<YYYY-MM>/Rec/<record>/F/<item index>/<file name>`;
-  the stored size is required and must match, a stored checksum must match the
-  bytes, and two candidates with different content are refused as ambiguous.
+  `<wxid dir>/msg/attach/<md5(chat)>/<YYYY-MM>/Rec/<record>/F/<item index>/<file name>`.
+  The `<record>` folder name cannot be derived from the message, so the file is
+  bound by content: the item must carry a stored checksum (`fullmd5`), and only
+  bytes whose md5 equals it are returned (else the md5 lookup above, verified
+  the same way). Without a checksum the file is refused; position, name and
+  size alone never select one.
 
 Every read is anchored at a trusted directory (the account's WeChat folder as
 configured, or the app's own account folder) and walks down one component at a
@@ -27,10 +30,12 @@ from __future__ import annotations
 
 import datetime
 import errno
+import fnmatch
 import hashlib
 import os
 import re
 import stat
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -43,14 +48,16 @@ _USERNAME_RE = re.compile(r"^[A-Za-z0-9_@.\-]{1,128}\Z")
 _MONTH_RE = re.compile(r"^[0-9]{4}-[0-9]{2}\Z")
 MAX_RECORD_DIRS_SCANNED = 20_000
 MAX_RECORD_CANDIDATES = 8
+MAX_NAME_SCAN_DIRS = 50_000
 
 NOT_HERE = "The file is not on this computer (WeChat never downloaded it, or it was cleaned up)."
 MISMATCH = (
     "The file found on this computer is not the one this message sent (its checksum differs; WeChat may have "
     "stored another file under the same name). Refusing to read it."
 )
-AMBIGUOUS = "Several different files match this forwarded item; cannot tell which one it is, so none is read."
-UNCONFIRMED = "WeChat stored neither a size nor a checksum for this forwarded file, so it cannot be identified safely."
+UNCONFIRMED = (
+    "Cannot confirm this file belongs to this forwarded message: WeChat stored no checksum for it, so it is not read."
+)
 OUTSIDE = "Refusing a file outside WeChat's folder for this account (or reached through a symbolic link)."
 
 _DIR_FLAGS = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
@@ -163,7 +170,12 @@ def _local_file(name: str, data: bytes, st: os.stat_result) -> LocalFile:
     return LocalFile(name=name, size=len(data), data=data, key=(st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, digest))
 
 
-def read_attachment_file(account: Optional[str], *, md5: str, username: str) -> LocalFile:
+def _check_deadline(deadline: Optional[float]) -> None:
+    if deadline is not None and time.monotonic() > deadline:
+        raise ToolError("Looking for the file took too long; stopped.")
+
+
+def read_attachment_file(account: Optional[str], *, md5: str, username: str, deadline: Optional[float] = None) -> LocalFile:
     """The file a message (or Favorite) recorded by md5, verified against that md5. Blocking; raises ToolError."""
 
     from .. import media_helpers
@@ -175,7 +187,13 @@ def read_attachment_file(account: Optional[str], *, md5: str, username: str) -> 
     if username and not _USERNAME_RE.match(username):
         raise ToolError("Invalid chat for this attachment.")
     account_dir, wxid_dir = _account_dirs(account)
-    found = media_helpers._resolve_media_path_for_kind(account_dir, kind="file", md5=md5, username=username or None)
+    # The resolver's own fallback is a recursive glob that cannot be stopped at the deadline: off, and the
+    # same search (`*<md5>*` under msg/file) is done by `find_by_name` instead.
+    found = media_helpers._resolve_media_path_for_kind(account_dir, kind="file", md5=md5, username=username or None,
+                                                       allow_fallback_scan=False)
+    _check_deadline(deadline)
+    if not found:
+        found = find_by_name(wxid_dir, [["msg", "file"]], [f"*{md5}*"], deadline)
     if not found:
         raise ToolError(NOT_HERE)
     parts = tree_parts(wxid_dir, Path(found))
@@ -192,8 +210,8 @@ def plain_file_name(name: str) -> bool:
 
 
 def read_record_file(account: Optional[str], *, username: str, index: int, name: str, size: Optional[int],
-                     md5: str = "", month_hint: str = "") -> LocalFile:
-    """The file of a forwarded chat-history item (see the module docstring). Blocking; raises ToolError."""
+                     md5: str = "", month_hint: str = "", deadline: Optional[float] = None) -> LocalFile:
+    """The file of a forwarded chat-history item, bound by its stored checksum (module docstring). Blocking."""
 
     username = str(username or "").strip()
     if not _USERNAME_RE.match(username):
@@ -201,21 +219,20 @@ def read_record_file(account: Optional[str], *, username: str, index: int, name:
     if not plain_file_name(name) or index < 0:
         raise ToolError("The forwarded item has no usable file name, so its file cannot be located.")
     md5 = str(md5 or "").strip().lower()
-    md5 = md5 if _MD5_RE.match(md5) else ""
-    if not size or size <= 0:
-        raise ToolError(UNCONFIRMED)
+    if not _MD5_RE.match(md5):
+        raise ToolError(UNCONFIRMED)  # position and name alone never pick a file
     _account_dir, wxid_dir = _account_dirs(account)
     chat = ["msg", "attach", hashlib.md5(username.encode("utf-8")).hexdigest()]
     try:
         chat_fd = _open_dir(wxid_dir, chat)
     except ToolError:
         raise ToolError(NOT_HERE) from None
+    candidates: list[list[str]] = []
     try:
         months = sorted((n for n in os.listdir(chat_fd) if _MONTH_RE.match(n)), reverse=True)
         if month_hint in months:
             months.remove(month_hint)
             months.insert(0, month_hint)
-        candidates: list[list[str]] = []
         scanned = 0
         for month in months:
             try:
@@ -231,32 +248,77 @@ def read_record_file(account: Optional[str], *, username: str, index: int, name:
             for record in records:
                 scanned += 1
                 if scanned > MAX_RECORD_DIRS_SCANNED:
-                    raise ToolError(NOT_HERE)
+                    break
+                _check_deadline(deadline)
                 parts = chat + [month, "Rec", record, "F", str(index), name]
                 try:
                     st = stat_in_tree(wxid_dir, parts)
                 except ToolError:
                     continue
-                if st.st_size == size:
+                if (not size or st.st_size == size) and st.st_size <= MAX_FILE_BYTES:
                     candidates.append(parts)
-                    if len(candidates) > MAX_RECORD_CANDIDATES:
-                        raise ToolError(AMBIGUOUS)
     finally:
         os.close(chat_fd)
-    if not candidates:
-        raise ToolError(NOT_HERE)
-    found: list[tuple[LocalFile, list[str]]] = []
-    for parts in candidates:
+    for parts in candidates[:MAX_RECORD_CANDIDATES]:
+        _check_deadline(deadline)
         data, st = read_in_tree(wxid_dir, parts)
         local = _local_file(parts[-1], data, st)
-        if md5 and local.key[-1] != md5:
-            continue
-        found.append((local, parts))
-    if not found:
-        raise ToolError(MISMATCH)
-    if len({local.key[-1] for local, _parts in found}) > 1:
-        raise ToolError(AMBIGUOUS)
-    return found[0][0]
+        if local.key[-1] == md5:  # the bytes are this item's file, whichever record folder holds them
+            return local
+    raise ToolError(MISMATCH if candidates else NOT_HERE)
+
+
+def find_by_name(root: Path, subdirs: list[list[str]], patterns: list[str], deadline: Optional[float]) -> Optional[Path]:
+    """First regular file below `root/<subdir>` whose lower-cased name matches a pattern (in pattern order per folder).
+
+    Stands in for `media_helpers._fallback_search_media_by_md5` (a recursive glob) on agent paths: names
+    only, folders opened descriptor-relative without following symlinks, and the deadline checked at
+    every folder. Nothing is read here; a hit is read later through `read_in_tree`.
+    """
+
+    scanned = 0
+    for sub in subdirs:
+        stack = [list(sub)]
+        while stack:
+            parts = stack.pop()
+            _check_deadline(deadline)
+            scanned += 1
+            if scanned > MAX_NAME_SCAN_DIRS:
+                return None
+            try:
+                fd = _open_dir(root, parts)
+            except ToolError:
+                continue
+            try:
+                with os.scandir(fd) as listing:
+                    entries = [(e.name, e.is_file(follow_symlinks=False), e.is_dir(follow_symlinks=False)) for e in listing]
+            except OSError:
+                entries = []
+            finally:
+                os.close(fd)
+            names = sorted(name for name, is_file, _d in entries if is_file)
+            for pattern in patterns:
+                for name in names:
+                    if fnmatch.fnmatchcase(name.lower(), pattern):
+                        return root.joinpath(*parts, name)
+            stack.extend(parts + [name] for name, _f, is_dir in sorted(entries, reverse=True) if is_dir)
+    return None
+
+
+def child_dirs(root: Path, parts: list[str]) -> list[str]:
+    """Names of the real (non-symlink) folders directly in `root/parts`; [] when it cannot be opened."""
+
+    try:
+        fd = _open_dir(root, parts)
+    except ToolError:
+        return []
+    try:
+        with os.scandir(fd) as listing:
+            return sorted(e.name for e in listing if e.is_dir(follow_symlinks=False))
+    except OSError:
+        return []
+    finally:
+        os.close(fd)
 
 
 def _open_dir(root: Path, parts: list[str]) -> int:

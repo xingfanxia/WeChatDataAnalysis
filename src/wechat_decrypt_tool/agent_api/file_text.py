@@ -250,6 +250,19 @@ def _zip_directory_check(data: bytes) -> None:
         raise Refused(f"The file has more than {ZIP_MAX_ENTRIES} entries; refusing to read it.")
     if cd_size > ZIP_MAX_DIRECTORY_BYTES:
         raise Refused("The zip directory is too large; refusing to read it.")
+    # Python builds one object per directory record it finds in these bytes, whatever the end record
+    # declares; count them the same way first (zipfile._EndRecData/_RealGetContents layout).
+    eocd = len(data) - len(tail) + at
+    directory = data[max(0, eocd - cd_size):eocd]
+    count = offset = 0
+    while offset + 46 <= len(directory):
+        if directory[offset:offset + 4] != b"PK\x01\x02":
+            raise Refused("The zip directory is damaged; refusing to read it.")
+        name_len, extra_len, comment_len = struct.unpack("<HHH", directory[offset + 28:offset + 34])
+        offset += 46 + name_len + extra_len + comment_len
+        count += 1
+        if count > ZIP_MAX_ENTRIES:
+            raise Refused(f"The file has more than {ZIP_MAX_ENTRIES} entries; refusing to read it.")
 
 
 def detect_kind(data: bytes, name: str) -> str:
@@ -623,6 +636,7 @@ def _extract_xlsx(z: _Zip) -> dict[str, Any]:
                     # The row is built under the budget too: a cell never adds more than what is left.
                     room = out.room() - st["line_len"]
                     if room <= 0:
+                        flush_cut_row()
                         raise _Full
                     value = value.replace("\t", " ").replace("\n", " ⏎ ")[:room]
                     st["line"].append((col, value))
@@ -645,6 +659,14 @@ def _extract_xlsx(z: _Zip) -> dict[str, Any]:
                 room = out.room() + 1 - sum(len(v) for v in st["value"])
                 if room > 0:
                     st["value"].append(text[:room])
+
+        def flush_cut_row() -> None:
+            """Keep what the row had when the budget ran out, and mark the text as cut."""
+
+            if st["line"] and not st["row_hidden"]:
+                cells = dict(st["line"])
+                out.add("\t".join(cells.get(i, "") for i in range(max(cells) + 1) if i not in st["hidden_cols"]))
+            out.full = True
 
         try:
             parse_xml(z.read(target), start=start, end=end, chars=chars)
@@ -832,13 +854,30 @@ def _sandbox_profile(read_roots: list[str]) -> str:
     )
 
 
+# PyInstaller (6.18.0, bootloader/src/pyi_main.c): a process started from the same executable with these
+# three variables inherited is a "subprocess" of the running app: it reuses the app's already extracted
+# directory (_PYI_APPLICATION_HOME_DIR) and runs Python in place - no extraction, no fork. Without them a
+# one-file binary is a new top-level instance that must extract itself and fork, which the sandbox forbids.
+FROZEN_LAUNCH_VARIABLES = ("_PYI_ARCHIVE_FILE", "_PYI_APPLICATION_HOME_DIR", "_PYI_PARENT_PROCESS_LEVEL")
+SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+
+
+class WorkerUnavailable(Exception):
+    """The worker cannot be started safely here; the message is shown to the agent."""
+
+
 def worker_command() -> tuple[list[str], dict[str, str]]:
-    """The child's command line and its minimal environment (nothing from the service's environment)."""
+    """The child's command line and its minimal environment (nothing else from the service's environment)."""
 
     env = {"PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8", "LC_ALL": "en_US.UTF-8"}
     if getattr(sys, "frozen", False):
+        # The first two are set by every PyInstaller main process; the third only by one-file builds.
+        if not (os.environ.get("_PYI_ARCHIVE_FILE") and os.environ.get("_PYI_PARENT_PROCESS_LEVEL")):
+            raise WorkerUnavailable("The packaged app's runtime information is missing, so files cannot be read safely here.")
+        env.update({k: os.environ[k] for k in FROZEN_LAUNCH_VARIABLES if os.environ.get(k)})
         cmd = [sys.executable, WORKER_FLAG]
-        roots = [os.path.dirname(os.path.realpath(sys.executable)), str(getattr(sys, "_MEIPASS", "") or "")]
+        meipass = str(getattr(sys, "_MEIPASS", "") or "")
+        roots = [os.path.dirname(os.path.realpath(sys.executable))] + ([os.path.realpath(meipass)] if meipass else [])
     else:
         paths = [p for p in (_package_parent(), _pypdf_parent()) if p]
         code = (
@@ -848,29 +887,41 @@ def worker_command() -> tuple[list[str], dict[str, str]]:
         cmd = [sys.executable, "-I", "-B", "-c", code]
         roots = [os.path.realpath(sys.base_prefix), os.path.realpath(sys.prefix),
                  os.path.dirname(os.path.realpath(sys.executable))] + [os.path.realpath(p) for p in paths]
-    if sys.platform == "darwin" and os.path.exists("/usr/bin/sandbox-exec"):
-        cmd = ["/usr/bin/sandbox-exec", "-p", _sandbox_profile([r for r in roots if r])] + cmd
+    if sys.platform == "darwin":
+        if not os.path.exists(SANDBOX_EXEC):
+            raise WorkerUnavailable("macOS sandbox-exec is not available, so files are not parsed (no unsandboxed fallback).")
+        cmd = [SANDBOX_EXEC, "-p", _sandbox_profile([r for r in roots if r])] + cmd
     return cmd, env
 
 
-def _rss(pid: int) -> int:
+def _rss(pid: int) -> Optional[int]:
+    """Resident memory of the child, or None when it cannot be measured (treated as over the limit)."""
+
     try:
         import psutil
 
         return int(psutil.Process(pid).memory_info().rss)
     except Exception:
-        return 0
+        return None
 
 
 def extract_in_worker(data: bytes, name: str, *, deadline: Optional[float] = None,
-                      memory_limit: Optional[int] = None, selftest: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    """Run `extract_text` in a sandboxed child; kill it at the deadline or the memory ceiling. Blocking."""
+                      memory_limit: Optional[int] = None, selftest: Optional[dict[str, Any]] = None,
+                      cancel: Optional[threading.Event] = None) -> dict[str, Any]:
+    """Run `extract_text` in a sandboxed child; kill it at the deadline, the memory ceiling or on `cancel`. Blocking."""
 
     if len(data) > MAX_FILE_BYTES:
         return _not_ok("too_large", f"The file is larger than {MAX_FILE_BYTES // (1024 * 1024)} MB; it is not read.")
     deadline = deadline if deadline is not None else time.monotonic() + WORKER_TIMEOUT_SECONDS
     limit = memory_limit or WORKER_MEMORY_BYTES
-    cmd, env = worker_command()
+    try:
+        import psutil  # noqa: F401  (the memory ceiling needs it; no ceiling, no parse)
+
+        cmd, env = worker_command()
+    except ImportError:
+        return _not_ok("error", "The memory monitor (psutil) is not available, so files are not parsed.")
+    except WorkerUnavailable as exc:
+        return _not_ok("error", str(exc))
     header = json.dumps({"name": str(name or "")[:255], "size": len(data), "selftest": selftest or {}}).encode() + b"\n"
     try:
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -901,12 +952,20 @@ def extract_in_worker(data: bytes, name: str, *, deadline: Optional[float] = Non
         with selectors.DefaultSelector() as sel:
             sel.register(proc.stdout, selectors.EVENT_READ)
             while True:
+                if cancel is not None and cancel.is_set():
+                    outcome = _not_ok("error", "Reading the file was cancelled.")
+                    break
                 if time.monotonic() >= deadline:
                     outcome = _not_ok("error", f"Reading the file took longer than {int(WORKER_TIMEOUT_SECONDS)} seconds; stopped.")
                     break
-                if _rss(proc.pid) > limit:
-                    outcome = _not_ok("error", "Reading the file needed too much memory; stopped.")
-                    break
+                if proc.returncode is None:  # once reaped, its pid may belong to someone else
+                    rss = _rss(proc.pid)
+                    if rss is None and proc.poll() is None:
+                        outcome = _not_ok("error", "The file reader's memory could not be measured; stopped.")
+                        break
+                    if rss is not None and rss > limit:
+                        outcome = _not_ok("error", "Reading the file needed too much memory; stopped.")
+                        break
                 if not sel.select(timeout=WORKER_POLL_SECONDS):
                     continue
                 try:
@@ -949,12 +1008,13 @@ _CACHE_SIZE = 8
 _CACHE_LOCK = threading.Lock()
 
 
-def extract_cached(key: tuple, data: bytes, name: str, *, deadline: Optional[float] = None) -> dict[str, Any]:
+def extract_cached(key: tuple, data: bytes, name: str, *, deadline: Optional[float] = None,
+                   cancel: Optional[threading.Event] = None) -> dict[str, Any]:
     with _CACHE_LOCK:
         if key in _CACHE:
             _CACHE.move_to_end(key)
             return _CACHE[key]
-    result = extract_in_worker(data, name, deadline=deadline)
+    result = extract_in_worker(data, name, deadline=deadline, cancel=cancel)
     if result.get("ok"):
         with _CACHE_LOCK:
             _CACHE[key] = result

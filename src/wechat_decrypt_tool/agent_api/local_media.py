@@ -1,23 +1,37 @@
 """Pictures for agent tools from files on this computer only (fork).
 
-Chat images, video covers and stickers (also inside forwarded chat histories
-and Favorites) are found with the same local lookups the chat UI's media routes
-use (hardlink table, this chat's attachment folder, forwarded-history `Rec/.../Img`
-folders, the app's decrypted cache), but never through those routes, because
-the routes also reach the network: a sticker missing locally is fetched from the
-URL in the sticker database or message history, and an image can be downloaded
-through the account's automatic-download setting. Here:
+Never the network, never a stored server id or URL: the media routes the UI
+uses can fall back to downloads (sticker URLs, the account's automatic photo
+download), so tools read files here instead.
 
-- nothing is fetched and no server id is used (a stored server id can name a
-  message in any chat; looking it up is how a forwarded item could pull another
-  chat's picture);
-- every candidate path must lie under the account's WeChat folder (which for an
-  imported snapshot is its `wechat_media/` copy) or under the app's own
-  `resource/` cache, and is read with descriptor-anchored, no-follow opens
-  (`local_files.open_in_tree`); a path a lookup returned from altered metadata
-  that points elsewhere is skipped;
-- the bytes are decoded by the app's usual decoder, from a private temporary
-  copy, and only an image result is returned.
+**Forwarded chat histories** (`record` given) are bound by content. WeChat's
+`Rec/<record folder>` name cannot be derived from the message or the record
+XML (checked on real data: no field, hash or number matches), so a picture is
+returned only when the md5 of its decoded bytes equals the digest WeChat stored
+for that item and that kind of file: `fullmd5` for the original picture,
+`thumbfullmd5` for a thumbnail (`_t`) or a video's cover, the sticker's own md5
+for a sticker. Each file is checked against one digest, never "either".
+Candidates are this chat's `Rec/*/Img/<item index>` files first (the message's
+month first), then the account-wide digest lookups (hardlink table, the app's
+decoded cache, where a file counts for the digest it is filed under), all
+verified the same way. An item without a usable digest is refused ("cannot
+confirm"); position and size alone never select a picture. Because the bytes
+must hash to the item's own digest, what is returned is that item's content,
+whichever folder it sits in.
+
+**Ordinary messages** (image, video cover, sticker) use the message's own
+identifiers with the UI's local lookups. Their stored md5 names the file but is
+not the md5 of the local (re-encoded) copy, so no content check is possible.
+
+Every content read (probing included) goes through `local_files.read_in_tree`:
+descriptor-anchored, `O_NOFOLLOW` at every level, `fstat` before reading,
+`MAX_PICTURE_SOURCE_BYTES` at most, and only under the account's WeChat folder
+(an imported snapshot's `wechat_media/`) or the app's `resource/` cache. Upstream
+helpers that read candidate files themselves (the forwarded-history record
+probes) are not used, and the UI's recursive name search is replaced by
+`local_files.find_by_name`, which checks the deadline at every folder. Bytes are
+decoded by the app's usual decoder from a private temporary copy; only an image
+result is returned.
 """
 
 from __future__ import annotations
@@ -27,6 +41,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterator, Optional
@@ -35,80 +50,65 @@ from . import local_files
 from .registry import ToolError
 
 MAX_PICTURE_SOURCE_BYTES = 40 * 1024 * 1024
+MAX_DECODE_ATTEMPTS = 64
+LOOKUP_SECONDS = 30.0
 _MD5_RE = re.compile(r"^[0-9a-f]{32}\Z")
 _FILE_ID_RE = re.compile(r"^[0-9a-fA-F]{16,512}\Z")
 _USERNAME_RE = re.compile(r"^[A-Za-z0-9_@.\-]{1,128}\Z")
+_MONTH_RE = re.compile(r"^[0-9]{4}-[0-9]{2}\Z")
 NOT_HERE = "The picture is not on this computer (never downloaded or cleaned up)."
+UNCONFIRMED = (
+    "Cannot confirm which picture belongs to this forwarded item: WeChat stored no checksum for it, so none is "
+    "returned."
+)
+NOT_CONFIRMED = (
+    "No picture on this computer matches the checksum WeChat stored for this forwarded item (it was never "
+    "downloaded, or what is there is another picture), so none is returned."
+)
 
 
 @dataclass(frozen=True)
 class RecordHint:
-    """Where a forwarded chat-history item's media sits: its position and stored size, in this chat."""
+    """A picture inside a forwarded chat history: its position and the digests WeChat stored for it."""
 
     index: int
-    size: int = 0
-    src_create_time: int = 0
+    full_md5: str = ""   # the original picture (`fullmd5`)
+    thumb_md5: str = ""  # the thumbnail, or a video's cover (`thumbfullmd5`)
+    month: str = ""      # month of the forwarded-history message; its Rec folder is searched first
 
 
-def _candidates(kind: str, *, account_dir: Path, wxid: Path, username: str, md5s: list[str],
-                file_id: str, record: Optional[RecordHint]) -> Iterator[Callable[[], Optional[Path]]]:
+def _md5_or_empty(value: str) -> str:
+    value = str(value or "").strip().lower()
+    return value if _MD5_RE.match(value) else ""
+
+
+def _account(account: Optional[str]) -> tuple[Path, Optional[Path]]:
+    """The app's account folder, and WeChat's folder for it when it is on this computer."""
+
+    from fastapi import HTTPException
+
     from .. import media_helpers as mh
-    from ..routers import chat_media as cm
 
-    hardlink = account_dir / "hardlink.db"
-    db_storage = mh._resolve_account_db_storage_dir(account_dir)
-    extra_roots = [wxid / "msg" / "attach", wxid / "msg" / "file", wxid / "msg" / "video", wxid / "cache"]
-    chat_hash = hashlib.md5(username.encode("utf-8")).hexdigest() if username else ""
-    record_kwargs = {}
-    if record is not None:
-        record_kwargs = dict(
-            src_create_time=int(record.src_create_time or 0), file_size=int(record.size or 0),
-            record_index=int(record.index), record_index_path="", record_attach=chat_hash,
-        )
-    for md5 in md5s:
-        if kind == "image":
-            yield lambda md5=md5: mh._resolve_media_path_from_hardlink(hardlink, wxid, md5=md5, kind="image", username=username or None, extra_roots=extra_roots)
-            if username:
-                yield lambda md5=md5: _path(cm._fast_probe_image_path_in_chat_attach(wxid_dir_str=str(wxid), username=username, md5=md5, record_attach=chat_hash if record else ""))
-            if record is not None and username:
-                yield lambda md5=md5: _path(cm._fast_probe_record_image_in_chat_attach(wxid_dir_str=str(wxid), username=username, md5=md5, **record_kwargs))
-        elif kind == "video_thumb":
-            yield lambda md5=md5: mh._resolve_media_path_from_hardlink(hardlink, wxid, md5=md5, kind="video_thumb", username=username or None, extra_roots=extra_roots)
-            yield lambda md5=md5: cm._resolve_video_path_from_weflow_index(md5=md5, wxid_dir=wxid, db_storage_dir=db_storage, want_thumb=True)
-            yield lambda md5=md5: cm._fast_probe_video_path_by_md5(md5=md5, wxid_dir=wxid, db_storage_dir=db_storage, want_thumb=True,
-                                                                     username=username or None, **({k: v for k, v in record_kwargs.items()} or {}))
-        elif kind == "emoji":
-            yield lambda md5=md5: mh._resolve_media_path_for_kind(account_dir, kind="emoji", md5=md5, username=username or None)
-        yield lambda md5=md5: mh._try_find_decrypted_resource(account_dir, md5)
-    if record is not None and username:
-        if kind == "image" and not md5s:
-            yield lambda: _path(cm._fast_probe_record_image_in_chat_attach(wxid_dir_str=str(wxid), username=username, md5="", **record_kwargs))
-        if kind == "video_thumb" and not md5s:
-            yield lambda: _path(cm._fast_probe_record_video_in_chat_attach(wxid_dir_str=str(wxid), username=username, md5="", want_thumb=True, **record_kwargs))
-    if file_id and kind in {"image", "video_thumb"}:
-        yield lambda: _path(mh._fallback_search_media_by_file_id(str(wxid), file_id, kind=kind, username=username, allow_global_scan=False))
-    table = {"image": "image_hardlink_info", "video_thumb": "video_hardlink_info"}.get(kind)
-    if table and not cm._hardlink_has_table_prefix(str(hardlink), table):
-        # The UI's routes scan WeChat's folder only when hardlink.db lacks the table; same here.
-        for md5 in md5s:
-            yield lambda md5=md5: _path(mh._fallback_search_media_by_md5(str(wxid), md5, kind=kind))
+    try:
+        account_dir = Path(mh._resolve_account_dir(account))
+    except HTTPException as exc:
+        raise ToolError("That account is not available.") from exc
+    wxid = mh._resolve_account_wxid_dir(account_dir)
+    return account_dir, (Path(wxid) if wxid else None)
 
 
-def _path(value: object) -> Optional[Path]:
-    return Path(str(value)) if value else None
-
-
-def _source_root(candidate: Path, *, account_dir: Path, wxid: Path) -> Optional[tuple[Path, list[str]]]:
-    parts = local_files.tree_parts(wxid, candidate)
-    if parts:
-        return wxid, parts
+def _located(candidate: Path, *, account_dir: Path, wxid: Optional[Path]) -> Optional[tuple[Path, list[str]]]:
+    if wxid is not None:
+        parts = local_files.tree_parts(wxid, candidate)
+        if parts:
+            return wxid, parts
     parts = local_files.tree_parts(account_dir, candidate)
     if parts and parts[0] == "resource":
         return account_dir, parts
     return None
 
 
-def _decode(data: bytes, name: str, *, account_dir: Path, wxid: Path) -> tuple[bytes, str]:
+def _decode(data: bytes, name: str, *, account_dir: Path, wxid: Optional[Path]) -> tuple[bytes, str]:
     """Decode WeChat media bytes with the app's decoder, from a private temporary copy."""
 
     from .. import media_helpers as mh
@@ -125,43 +125,258 @@ def _decode(data: bytes, name: str, *, account_dir: Path, wxid: Path) -> tuple[b
         shutil.rmtree(folder, ignore_errors=True)
 
 
+def _load(root: Path, parts: list[str], *, account_dir: Path, wxid: Optional[Path]) -> Optional[tuple[bytes, str]]:
+    """Bounded, contained read of one candidate, decoded; None if it is not a readable picture."""
+
+    try:
+        data, _st = local_files.read_in_tree(root, parts, MAX_PICTURE_SOURCE_BYTES)
+        payload, mime = _decode(data, parts[-1], account_dir=account_dir, wxid=wxid)
+    except Exception:
+        return None
+    return (payload, str(mime)) if payload and str(mime or "").startswith("image/") else None
+
+
+def _check_deadline(deadline: float) -> None:
+    if time.monotonic() > deadline:
+        raise ToolError("Looking for the picture took too long; stopped.")
+
+
+# --------------------------------------------------------------------------- ordinary messages
+
+
+# The UI's name search (`media_helpers._fallback_search_media_by_md5`), done by `local_files.find_by_name`
+# so it stops at the deadline: same folders and name patterns.
+_SCAN_DIRS = [["msg", "attach"], ["msg", "file"], ["msg", "video"], ["cache"]]
+_SCAN_MEDIA = ("{m}_h.dat", "{m}_t.dat", "{m}.dat", "{m}*.dat", "{m}*.jpg", "{m}*.jpeg", "{m}*.m4v", "{m}*.mov",
+               "{m}*.png", "{m}*.gif", "{m}*.webp", "{m}*.mp4")
+_SCAN_EMOJI = ("{m}_h.dat", "{m}_t.dat", "{m}.dat", "{m}*.dat", "{m}*.gif", "{m}*.webp", "{m}*.png", "{m}*.jpg", "*{m}*")
+_EMOJI_BUCKETS = ("Emoticon", "emoticon", "Emoji", "emoji")
+
+
+def _scan(wxid: Path, kind: str, md5: str, deadline: float) -> Optional[Path]:
+    if kind == "emoji":
+        prefix = md5[:2]
+        cache = [["cache", c, b, prefix] for c in local_files.child_dirs(wxid, ["cache"]) for b in _EMOJI_BUCKETS]
+        dirs = cache + [["cache", b, prefix] for b in _EMOJI_BUCKETS] + [
+            ["msg", "emoji"], ["msg", "emoticon"], ["emoji"], ["emoticon"], ["msg", "attach"], ["msg", "file"], ["msg", "video"]]
+        return local_files.find_by_name(wxid, dirs, [p.format(m=md5) for p in _SCAN_EMOJI], deadline)
+    return local_files.find_by_name(wxid, _SCAN_DIRS, [p.format(m=md5) for p in _SCAN_MEDIA], deadline)
+
+
+def _ordinary_candidates(kind: str, *, account_dir: Path, wxid: Optional[Path], username: str, md5s: list[str],
+                         file_id: str, deadline: float) -> Iterator[Callable[[], Optional[Path]]]:
+    from .. import media_helpers as mh
+    from ..routers import chat_media as cm
+
+    for md5 in md5s:
+        if wxid is not None:
+            hardlink = account_dir / "hardlink.db"
+            extra = [wxid / "msg" / "attach", wxid / "msg" / "file", wxid / "msg" / "video", wxid / "cache"]
+            if kind == "image":
+                yield lambda md5=md5: mh._resolve_media_path_from_hardlink(hardlink, wxid, md5=md5, kind="image", username=username or None, extra_roots=extra)
+                if username:
+                    yield lambda md5=md5: _path(cm._fast_probe_image_path_in_chat_attach(wxid_dir_str=str(wxid), username=username, md5=md5))
+            elif kind == "video_thumb":
+                db_storage = mh._resolve_account_db_storage_dir(account_dir)
+                yield lambda md5=md5: mh._resolve_media_path_from_hardlink(hardlink, wxid, md5=md5, kind="video_thumb", username=username or None, extra_roots=extra)
+                yield lambda md5=md5: cm._resolve_video_path_from_weflow_index(md5=md5, wxid_dir=wxid, db_storage_dir=db_storage, want_thumb=True)
+                # username=None: with a chat the helper also probes forwarded-history videos by reading
+                # and hashing candidate files itself; ordinary covers live under msg/video.
+                yield lambda md5=md5: cm._fast_probe_video_path_by_md5(md5=md5, wxid_dir=wxid, db_storage_dir=db_storage, want_thumb=True, username=None)
+            elif kind == "emoji":
+                yield lambda md5=md5: mh._resolve_media_path_for_kind(account_dir, kind="emoji", md5=md5, username=username or None,
+                                                                      allow_fallback_scan=False)
+                yield lambda md5=md5: _scan(wxid, "emoji", md5, deadline)
+        yield lambda md5=md5: mh._try_find_decrypted_resource(account_dir, md5)
+    if wxid is not None:
+        if file_id and kind in {"image", "video_thumb"}:
+            yield lambda: _path(mh._fallback_search_media_by_file_id(str(wxid), file_id, kind=kind, username=username, allow_global_scan=False))
+        table = {"image": "image_hardlink_info", "video_thumb": "video_hardlink_info"}.get(kind)
+        if table and not cm._hardlink_has_table_prefix(str(account_dir / "hardlink.db"), table):
+            for md5 in md5s:  # the UI's routes scan WeChat's folder only when hardlink.db lacks the table
+                yield lambda md5=md5: _scan(wxid, kind, md5, deadline)
+
+
+def _path(value: object) -> Optional[Path]:
+    return Path(str(value)) if value else None
+
+
+# --------------------------------------------------------------------------- forwarded histories
+
+
+_IMAGE_ORIGINAL = ("{i}", "{i}.dat", "{i}.jpg", "{i}.jpeg", "{i}.png", "{i}.webp", "{i}_h", "{i}_h.dat", "{i}_b", "{i}_b.dat")
+_IMAGE_THUMB = ("{i}_t", "{i}_t.dat")
+_VIDEO_COVER = ("{i}_t", "{i}_t.dat", "{i}_thumb.jpg", "{i}_thumb.jpeg", "{i}_thumb.png", "{i}.jpg", "{i}.jpeg", "{i}.png", "{i}.webp", "{i}")
+
+
+def _is_thumb_name(name: str) -> bool:
+    stem = name.split(".", 1)[0].lower()
+    return stem.endswith("_t") or stem.endswith("_thumb")
+
+
+def _rec_candidates(wxid: Path, username: str, record: RecordHint, names: list[tuple[str, str]],
+                    deadline: float) -> Iterator[tuple[list[str], str]]:
+    """(parts, which digest) of `Rec/*/Img/<name>` regular entries in this chat, message month first.
+
+    Directory listings only (descriptor-relative, no symlink followed); no file content is read here.
+    """
+
+    chat = ["msg", "attach", hashlib.md5(username.encode("utf-8")).hexdigest()]
+    try:
+        chat_fd = local_files._open_dir(wxid, chat)
+    except ToolError:
+        return
+    try:
+        months = sorted((n for n in os.listdir(chat_fd) if _MONTH_RE.match(n)), reverse=True)
+        if record.month in months:
+            months.remove(record.month)
+            months.insert(0, record.month)
+        scanned = 0
+        for month in months:
+            try:
+                rec_fd = local_files._open_dir_fd(chat_fd, [month, "Rec"])
+            except ToolError:
+                continue
+            try:
+                records = sorted(os.listdir(rec_fd))
+                for rid in records:
+                    scanned += 1
+                    if scanned > local_files.MAX_RECORD_DIRS_SCANNED:
+                        return
+                    _check_deadline(deadline)
+                    try:
+                        img_fd = local_files._open_dir_fd(rec_fd, [rid, "Img"])
+                    except ToolError:
+                        continue
+                    try:
+                        present = set(os.listdir(img_fd))
+                    finally:
+                        os.close(img_fd)
+                    for name, which in names:
+                        if name in present:
+                            yield chat + [month, "Rec", rid, "Img", name], which
+            finally:
+                os.close(rec_fd)
+    finally:
+        os.close(chat_fd)
+
+
+def _read_record_picture(kind: str, *, account_dir: Path, wxid: Optional[Path], username: str, md5s: list[str],
+                         record: RecordHint, deadline: float) -> tuple[bytes, str]:
+    from .. import media_helpers as mh
+
+    full, thumb = _md5_or_empty(record.full_md5), _md5_or_empty(record.thumb_md5)
+    if kind == "emoji":
+        full, thumb = (md5s[0] if md5s else ""), ""
+    elif kind == "video_thumb":
+        full = ""  # a video's fullmd5 is the video file; its cover is checked against thumbfullmd5
+    if not (full or thumb):
+        raise ToolError(UNCONFIRMED)
+    expected = {"full": full, "thumb": thumb}
+    attempts = 0
+
+    def verified(root: Path, parts: list[str], which: str) -> Optional[tuple[bytes, str]]:
+        nonlocal attempts
+        digest = expected.get(which) or ""
+        if not digest or attempts >= MAX_DECODE_ATTEMPTS:
+            return None
+        attempts += 1
+        loaded = _load(root, parts, account_dir=account_dir, wxid=wxid)
+        if loaded and hashlib.md5(loaded[0]).hexdigest() == digest:
+            return loaded
+        return None
+
+    i = str(int(record.index))
+    if wxid is not None and kind in {"image", "video_thumb"}:
+        if kind == "image":
+            names = [(n.format(i=i), "full") for n in _IMAGE_ORIGINAL] + [(n.format(i=i), "thumb") for n in _IMAGE_THUMB]
+        else:
+            names = [(n.format(i=i), "thumb") for n in _VIDEO_COVER]
+        for parts, which in _rec_candidates(wxid, username, record, names, deadline):
+            hit = verified(wxid, parts, which)
+            if hit:
+                return hit
+    # The digests themselves, anywhere in the account; the bytes must still hash to them.
+    for digest, which in ((full, "full"), (thumb, "thumb")):
+        if not digest:
+            continue
+        lookups: list[Callable[[], Optional[Path]]] = [lambda d=digest: mh._try_find_decrypted_resource(account_dir, d)]
+        if wxid is not None:
+            hardlink = account_dir / "hardlink.db"
+            if kind == "emoji":
+                lookups[:0] = [lambda d=digest: mh._resolve_media_path_for_kind(account_dir, kind="emoji", md5=d, username=username or None,
+                                                                                allow_fallback_scan=False),
+                               lambda d=digest: _scan(wxid, "emoji", d, deadline)]
+            else:
+                lookups.insert(0, lambda d=digest: mh._resolve_media_path_from_hardlink(
+                    hardlink, wxid, md5=d, kind="image" if kind == "image" else "video_thumb", username=username or None,
+                    extra_roots=[wxid / "msg" / "attach", wxid / "msg" / "video", wxid / "cache"]))
+        for lookup in lookups:
+            _check_deadline(deadline)
+            try:
+                candidate = lookup()
+            except ToolError:
+                raise  # the deadline, from a name scan
+            except Exception:
+                continue
+            located = _located(Path(candidate), account_dir=account_dir, wxid=wxid) if candidate else None
+            if located is None:
+                continue
+            root, parts = located
+            # One digest per file, never "either": the app's cache files a picture under the digest it was
+            # looked up by; in WeChat's folder a `_t` name is a thumbnail, any other picture name an original.
+            if kind == "image" and root == wxid:
+                file_which = "thumb" if _is_thumb_name(parts[-1]) else "full"
+            else:
+                file_which = which
+            hit = verified(root, parts, file_which)
+            if hit:
+                return hit
+    raise ToolError(NOT_CONFIRMED)
+
+
+# --------------------------------------------------------------------------- entry point
+
+
 def read_local_picture(account: Optional[str], *, kind: str, username: str, md5s: list[str],
-                       file_id: str = "", record: Optional[RecordHint] = None) -> tuple[bytes, str]:
+                       file_id: str = "", record: Optional[RecordHint] = None,
+                       deadline: Optional[float] = None) -> tuple[bytes, str]:
     """(bytes, mime) of a picture found on this computer; ToolError when none is. Blocking; never uses the network."""
 
     if kind not in {"image", "video_thumb", "emoji"}:
         raise ToolError("Not a picture.")
+    deadline = deadline if deadline is not None else time.monotonic() + LOOKUP_SECONDS
     username = str(username or "").strip()
     if username and not _USERNAME_RE.match(username):
         raise ToolError("Invalid chat for this picture.")
-    md5s = list(dict.fromkeys(str(m or "").strip().lower() for m in md5s if _MD5_RE.match(str(m or "").strip().lower())))
+    md5s = list(dict.fromkeys(m for m in (_md5_or_empty(x) for x in md5s) if m))
     file_id = str(file_id or "").strip()
     file_id = file_id if _FILE_ID_RE.match(file_id) else ""
-    if not md5s and not file_id and record is None:
+    account_dir, wxid = _account(account)
+    if record is not None:
+        if not username:
+            raise ToolError("Invalid chat for this picture.")
+        return _read_record_picture(kind, account_dir=account_dir, wxid=wxid, username=username, md5s=md5s,
+                                    record=record, deadline=deadline)
+    if not md5s and not file_id:
         raise ToolError("No stored media identifier for this picture.")
-    account_dir, wxid = local_files._account_dirs(account)
     seen: set[str] = set()
-    for lookup in _candidates(kind, account_dir=account_dir, wxid=wxid, username=username, md5s=md5s,
-                              file_id=file_id, record=record):
+    for lookup in _ordinary_candidates(kind, account_dir=account_dir, wxid=wxid, username=username, md5s=md5s, file_id=file_id,
+                                       deadline=deadline):
+        _check_deadline(deadline)
         try:
             candidate = lookup()
+        except ToolError:
+            raise  # the deadline, from a name scan
         except Exception:
             continue
         if not candidate or os.fspath(candidate) in seen:
             continue
         seen.add(os.fspath(candidate))
-        located = _source_root(Path(candidate), account_dir=account_dir, wxid=wxid)
+        located = _located(Path(candidate), account_dir=account_dir, wxid=wxid)
         if located is None:
             continue  # a lookup pointed outside the account's folders: never read it
-        root, parts = located
-        try:
-            data, _st = local_files.read_in_tree(root, parts, MAX_PICTURE_SOURCE_BYTES)
-        except ToolError:
-            continue
-        try:
-            payload, mime = _decode(data, parts[-1], account_dir=account_dir, wxid=wxid)
-        except Exception:
-            continue
-        if str(mime or "").startswith("image/") and payload:
-            return payload, str(mime)
+        loaded = _load(located[0], located[1], account_dir=account_dir, wxid=wxid)
+        if loaded:
+            return loaded
     raise ToolError(NOT_HERE)

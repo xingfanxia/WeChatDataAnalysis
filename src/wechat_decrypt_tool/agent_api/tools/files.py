@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import threading
 import time
 from typing import Any, Callable, Optional
 
@@ -34,17 +35,33 @@ _PAGING_PROPS = {
 }
 
 
-async def extract_attachment(locate: Callable[[], local_files.LocalFile]) -> tuple[local_files.LocalFile, dict[str, Any]]:
-    """Admit the call (before reading anything), locate and read the file, extract its text."""
+async def extract_attachment(locate: Callable[[float], local_files.LocalFile]) -> tuple[local_files.LocalFile, dict[str, Any]]:
+    """Admit the call (before reading anything), then locate, read and extract in one worker thread.
+
+    The slot belongs to that thread and is released only when it finishes, so a
+    cancelled call (the assistant's stop button) still counts until its lookup
+    or parser has actually ended; cancelling also tells the parser to kill its
+    child process. The deadline covers lookup, reading, start-up and the reply.
+    """
 
     slot = file_text.admit()
+    deadline = time.monotonic() + file_text.WORKER_TIMEOUT_SECONDS
+    cancel = threading.Event()
+
+    def job() -> tuple[local_files.LocalFile, dict[str, Any]]:
+        try:
+            local = locate(deadline)
+            if time.monotonic() > deadline or cancel.is_set():
+                raise ToolError("Reading the file took too long; stopped.")
+            return local, file_text.extract_cached(local.key, local.data, local.name, deadline=deadline, cancel=cancel)
+        finally:
+            slot.release()
+
     try:
-        deadline = time.monotonic() + file_text.WORKER_TIMEOUT_SECONDS  # covers reading, start-up and the reply
-        local = await asyncio.to_thread(locate)
-        result = await asyncio.to_thread(file_text.extract_cached, local.key, local.data, local.name, deadline=deadline)
-        return local, result
-    finally:
-        slot.release()
+        return await asyncio.to_thread(job)
+    except asyncio.CancelledError:
+        cancel.set()
+        raise
 
 
 def file_text_result(label: str, display_name: str, local: local_files.LocalFile, result: dict[str, Any],
@@ -129,16 +146,16 @@ async def read_file(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
         size = int(r["size"]) if _ASCII_DIGITS.match(str(r.get("size") or "")) else None
         month = local_files.month_of(m.get("createTime"))
 
-        def locate() -> local_files.LocalFile:
-            # Where WeChat keeps files of forwarded histories: .../Rec/<record>/F/<index>/<name>,
-            # matched by size and (when stored) checksum; else the md5 lookup, verified the same way.
+        def locate(deadline: float) -> local_files.LocalFile:
+            # Bound by the item's stored checksum: .../Rec/<record>/F/<index>/<name> whose bytes hash to it,
+            # else the md5 lookup, verified the same way. No checksum: refused (read_record_file).
             try:
                 return local_files.read_record_file(account, username=username, index=item_number - 1, name=name,
-                                                    size=size, md5=md5, month_hint=month)
+                                                    size=size, md5=md5, month_hint=month, deadline=deadline)
             except ToolError as exc:
-                if str(exc) != local_files.NOT_HERE or not _MD5_RE.match(md5):
+                if str(exc) not in (local_files.NOT_HERE, local_files.MISMATCH) or not _MD5_RE.match(md5):
                     raise
-                return local_files.read_attachment_file(account, md5=md5, username=username)
+                return local_files.read_attachment_file(account, md5=md5, username=username, deadline=deadline)
 
         local, result = await extract_attachment(locate)
         return file_text_result(f"File #{item_number} in {ref}", name, local, result, arguments,
@@ -146,7 +163,8 @@ async def read_file(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
     if render_type != "file":
         raise ToolError(f"That message is a {render_type} message, not a file.")
     md5, name = str(m.get("fileMd5") or "").lower(), str(m.get("title") or "")
-    local, result = await extract_attachment(lambda: local_files.read_attachment_file(account, md5=md5, username=username))
+    local, result = await extract_attachment(
+        lambda deadline: local_files.read_attachment_file(account, md5=md5, username=username, deadline=deadline))
     return file_text_result(f"File {ref}", name, local, result, arguments, {"ref": ref, "name": name or local.name})
 
 
@@ -213,7 +231,8 @@ async def get_favorite_attachment(context: ToolContext, arguments: dict[str, Any
     structured = {"favorite_id": favorite_id, "attachment": number, "type": kind}
     if kind == "file":
         full = str(a.get("fullMd5") or "").lower()
-        local, result = await extract_attachment(lambda: local_files.read_attachment_file(account, md5=full, username=chat))
+        local, result = await extract_attachment(
+            lambda deadline: local_files.read_attachment_file(account, md5=full, username=chat, deadline=deadline))
         return file_text_result(label, str(a.get("title") or ""), local, result, arguments, {**structured, "name": a.get("title") or local.name})
     if kind == "image":
         request = {"kind": "image", "md5s": md5s}

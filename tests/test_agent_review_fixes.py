@@ -343,16 +343,14 @@ def test_forwarded_picture_is_read_from_this_chats_record_folder(account, monkey
     img = account["wxid"] / "msg" / "attach" / GROUP_HASH / "2026-11" / "Rec" / "00000000000000aa" / "Img"
     img.mkdir(parents=True)
     (img / "1").write_bytes(png)
-    chat_media._fast_probe_record_image_in_chat_attach.cache_clear()
-    data, mime = local_media.read_local_picture(
-        None, kind="image", username=GROUP, md5s=[], record=local_media.RecordHint(index=1, size=len(png)))
+    hint = local_media.RecordHint(index=1, full_md5=hashlib.md5(png).hexdigest(), month="2026-11")
+    data, mime = local_media.read_local_picture(None, kind="image", username=GROUP, md5s=[], record=hint)
     assert mime == "image/png" and data == png
     # The same picture is not found for another chat: lookups stay in md5(chat)'s folder.
     from wechat_decrypt_tool.agent_api.registry import ToolError
 
     with pytest.raises(ToolError):
-        local_media.read_local_picture(None, kind="image", username=ALICE, md5s=[],
-                                       record=local_media.RecordHint(index=1, size=len(png)))
+        local_media.read_local_picture(None, kind="image", username=ALICE, md5s=[], record=hint)
 
 
 # --------------------------------------------------------------------------- 6. parsers and the worker

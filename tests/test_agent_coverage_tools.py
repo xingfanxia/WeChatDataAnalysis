@@ -439,7 +439,10 @@ def test_forwarded_picture_is_located_like_the_history_window():
     from wechat_decrypt_tool.agent_api.local_media import RecordHint
 
     request = picture_requests(api)[-1]
-    assert request == {"kind": "image", "md5s": ["a" * 32], "username": GROUP, "record": RecordHint(index=1, size=2048)}
+    # Content-bound: the digests WeChat stored for item 2 travel with it; no bare md5 lookup, no size.
+    hint = request["record"]
+    assert request == {"kind": "image", "md5s": [], "username": GROUP, "record": hint}
+    assert isinstance(hint, RecordHint) and (hint.index, hint.full_md5, hint.thumb_md5) == (1, "a" * 32, "b" * 32)
     assert "server_id" not in str(request) and "api/access" not in str(request)  # no stored server id, no URL
 
     video, _ = run("wechat_get_image", {"ref": ref, "item": 4}, api)
@@ -517,7 +520,7 @@ def test_forwarded_file_name_and_symlink_refusals(wechat_files):
     (record / "minutes.txt").unlink()
     with pytest.raises(Exception) as caught:
         local_files.read_record_file(None, username=GROUP, index=2, name="minutes.txt", size=len(b"OUTSIDE-RECORD"),
-                                     month_hint="2026-11")
+                                     md5=hashlib.md5(b"OUTSIDE-RECORD").hexdigest(), month_hint="2026-11")
     assert "not on this computer" in str(caught.value)
 
 

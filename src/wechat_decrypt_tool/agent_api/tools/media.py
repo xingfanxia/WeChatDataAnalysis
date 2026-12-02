@@ -57,8 +57,9 @@ def fit_image(data: bytes, mime: str, *, max_dimension: int, max_bytes: int = MA
     Only raster formats are decoded (`safe_fetch.RASTER_MIME`: PNG, JPEG, GIF,
     WebP, BMP, ICO), so PIL never hands the bytes to a plugin such as EPS
     (Ghostscript); images over `safe_fetch.MAX_IMAGE_PIXELS` are refused. The
-    result is always a fresh JPEG of the pixels: EXIF (including GPS position),
-    ICC, XMP and text chunks of the source never reach the caller.
+    result is always a JPEG of a new image built from the decoded pixels alone:
+    comments, EXIF (including GPS position), ICC, XMP and text chunks of the
+    source never reach the caller.
     """
 
     from PIL import Image, ImageOps
@@ -87,6 +88,9 @@ def fit_image(data: bytes, mime: str, *, max_dimension: int, max_bytes: int = MA
         image = background
     if needs_resize:
         image.thumbnail((max_dimension, max_dimension))
+    # A new image made from the pixel values alone: its `info` is empty, so the encoder has no comment,
+    # EXIF, ICC profile or XMP of the source to write (Pillow's JPEG writer copies those from `info`).
+    image = Image.frombytes(image.mode, image.size, image.tobytes())
     quality = 85
     while True:
         buffer = io.BytesIO()
@@ -114,29 +118,35 @@ def _int(value: Any) -> int:
     return int(text) if _ASCII_DIGITS.match(text) else 0
 
 
-def record_picture_request(kind: str, r: dict[str, Any], *, username: str, index: int) -> dict[str, Any]:
+def record_picture_request(kind: str, r: dict[str, Any], *, username: str, index: int, month: str = "") -> dict[str, Any]:
     """What to look for on this computer for a picture inside a forwarded chat history.
 
-    The md5s and size WeChat stored in the item and its position, looked up in
-    this chat's own attachment folder (`local_media.RecordHint`). Never the
-    stored server id (it can name a message in any chat) or a URL.
+    The item's position and the digests WeChat stored for it (`local_media.RecordHint`):
+    a picture is returned only when its decoded bytes hash to the digest for
+    that kind of file (`fullmd5` original, `thumbfullmd5` thumbnail or video
+    cover, a sticker's own md5), so it is this item's own content. Never the
+    stored server id or a URL.
     """
 
     from ..local_media import RecordHint
 
     if not _USERNAME_RE.match(username):
         raise ToolError("Invalid chat in that ref.")
-    hint = RecordHint(index=index, size=_int(r.get("size")), src_create_time=_int(r.get("srcMsgCreateTime")))
-    md5s = [str(v).lower() for v in (r.get("fullmd5"), r.get("thumbfullmd5"), r.get("md5")) if _MD5_RE.match(str(v or ""))]
+
+    def digest(key: str) -> str:
+        value = str(r.get(key) or "").lower()
+        return value if _MD5_RE.match(value) else ""
+
+    hint = RecordHint(index=index, full_md5=digest("fullmd5"), thumb_md5=digest("thumbfullmd5"), month=month)
     if kind == "image":
-        return {"kind": "image", "md5s": md5s[:1], "record": hint, "username": username}
+        return {"kind": "image", "md5s": [], "record": hint, "username": username}
     if kind == "video":
-        return {"kind": "video_thumb", "md5s": md5s[:2], "record": hint, "username": username}
+        return {"kind": "video_thumb", "md5s": [], "record": hint, "username": username}
     if kind == "sticker":
-        sticker = [str(v).lower() for v in (r.get("md5"), r.get("fullmd5")) if _MD5_RE.match(str(v or ""))]
+        sticker = [v for v in (digest("md5"), digest("fullmd5")) if v]
         if not sticker:
             raise ToolError("No stored identifier for this sticker.")
-        return {"kind": "emoji", "md5s": sticker[:1], "username": username}
+        return {"kind": "emoji", "md5s": sticker[:1], "record": hint, "username": username}
     raise ToolError(f"Item is a {kind} item, not a picture, video or sticker.")
 
 
@@ -155,7 +165,8 @@ async def read_picture(context: ToolContext, account: Optional[str], request: di
         "number (#) of a picture, video or sticker inside it, as wechat_get_message lists them. For a video "
         "the text also gives its length and size when WeChat stored them. Large pictures are downscaled to "
         "`max_dimension` pixels on the longest side and re-encoded without metadata (no EXIF/location). Reads "
-        "files on this computer only, never the network; says so when the picture is not here."
+        "files on this computer only, never the network; says so when the picture is not here. A forwarded "
+        "item is returned only when it matches the checksum WeChat stored for it."
     ),
     input_schema={
         "type": "object",
@@ -183,7 +194,10 @@ async def get_image(context: ToolContext, arguments: dict[str, Any]) -> ToolResu
             raise ToolError(f"That forwarded chat history has {len(records)} items.")
         r = records[item_number - 1]
         kind = str(r.get("kind") or "")
-        data, mime = await read_picture(context, account, record_picture_request(kind, r, username=username, index=item_number - 1))
+        from ..local_files import month_of
+
+        request = record_picture_request(kind, r, username=username, index=item_number - 1, month=month_of(m.get("createTime")))
+        data, mime = await read_picture(context, account, request)
         if kind == "video" and _int(r.get("duration")):
             video = {"seconds": _int(r.get("duration"))}
         label = {"image": "Picture", "video": "Video cover", "sticker": "Sticker"}[kind] + f" of item #{item_number} in"
