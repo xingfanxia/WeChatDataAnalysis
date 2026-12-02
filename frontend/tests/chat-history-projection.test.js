@@ -11,9 +11,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import {
   buildChatHistoryWindowPayload,
   createChatHistoryRecordNormalizer,
+  formatChatHistoryVideoDuration,
   getChatHistoryPreviewLines,
   parseChatHistoryRecord
 } from '../lib/chat/chat-history'
+import { getVoiceDurationInSeconds } from '../lib/chat/formatters'
 import fixtures from '../../tests/fixtures/chat_history_projection.json'
 
 let originalClient
@@ -46,8 +48,16 @@ const shownRow = (info, rec) => {
     out.text = rec.content
   } else if (MEDIA[rec.renderType]) {
     out.text = MEDIA[rec.renderType]
-    const duration = rec.renderType === 'video' ? rec.videoDuration : rec.renderType === 'voice' ? rec.voiceDuration : ''
-    if (duration) out.duration = duration
+    // The lengths exactly as the window prints them (MessageContent.vue: getVoiceDurationInSeconds(voiceDuration)";
+    // ChatHistoryFloatingWindows.vue: v-if videoDuration, formatChatHistoryVideoDuration(videoDuration)).
+    // The backend leaves out 0" and 0:00, which say nothing.
+    if (rec.renderType === 'voice') {
+      const seconds = getVoiceDurationInSeconds(rec.voiceDuration)
+      if (seconds > 0) out.seconds = seconds
+    } else if (rec.renderType === 'video' && rec.videoDuration) {
+      const length = formatChatHistoryVideoDuration(rec.videoDuration)
+      if (length !== '0:00') out.length = length
+    }
   } else {
     out.text = rec.content
   }

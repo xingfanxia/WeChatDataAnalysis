@@ -440,7 +440,7 @@ def test_message_shows_full_quote_and_numbered_forwarded_items():
     assert "#1 2026-11-20 10:00: forwarded text" in text
     assert "#2 2026-11-20 10:01: [picture]" in text
     assert "#3 2026-11-20 10:02: [file]" in text
-    assert "#4 2026-11-20 10:03: [video 42s]" in text
+    assert "#4 2026-11-20 10:03: [video 0:42]" in text  # as the window formats a video's length
     assert "Bob Fixture" not in text and "40 B" not in text
     assert "item=<#>" in text
     assert "a" * 32 not in text  # identifiers stay internal

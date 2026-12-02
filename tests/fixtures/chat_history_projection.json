@@ -340,7 +340,7 @@
      "renderType": "video",
      "time": "",
      "text": "[视频]",
-     "duration": "42"
+     "length": "0:42"
     }
    ]
   },
@@ -691,7 +691,7 @@
      "renderType": "voice",
      "time": "",
      "text": "[语音]",
-     "duration": "7"
+     "seconds": 1
     }
    ]
   },
@@ -809,6 +809,620 @@
      "renderType": "text",
      "time": "",
      "text": "notes.txt"
+    }
+   ]
+  },
+  {
+   "name": "voice lengths in milliseconds",
+   "record": "<recordinfo><datalist><dataitem datatype=\"3\"><duration>5000</duration></dataitem><dataitem datatype=\"3\"><duration>1499</duration></dataitem><dataitem datatype=\"3\"><duration>1500</duration></dataitem><dataitem datatype=\"3\"><duration>7</duration></dataitem><dataitem datatype=\"3\"><duration>0</duration></dataitem><dataitem datatype=\"3\"><duration>-5</duration></dataitem><dataitem datatype=\"3\"><duration>abc</duration></dataitem><dataitem datatype=\"3\"><duration>5000ms</duration></dataitem><dataitem datatype=\"3\"><duration></duration></dataitem><dataitem datatype=\"3\"><duration> 5e3 </duration></dataitem><dataitem datatype=\"3\"><duration>0x1388</duration></dataitem><dataitem datatype=\"3\"><duration>Infinity</duration></dataitem><dataitem datatype=\"3\"><duration>2500.9</duration></dataitem></datalist></recordinfo>",
+   "count": 13,
+   "items": [
+    {
+     "datatype": "3",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "5000",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "voice",
+     "title": "",
+     "content": "[图片]",
+     "url": ""
+    },
+    {
+     "datatype": "3",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "1499",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "voice",
+     "title": "",
+     "content": "[图片]",
+     "url": ""
+    },
+    {
+     "datatype": "3",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "1500",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "voice",
+     "title": "",
+     "content": "[图片]",
+     "url": ""
+    },
+    {
+     "datatype": "3",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "7",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "voice",
+     "title": "",
+     "content": "[图片]",
+     "url": ""
+    },
+    {
+     "datatype": "3",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "0",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "voice",
+     "title": "",
+     "content": "[图片]",
+     "url": ""
+    },
+    {
+     "datatype": "3",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "-5",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "voice",
+     "title": "",
+     "content": "[图片]",
+     "url": ""
+    },
+    {
+     "datatype": "3",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "abc",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "voice",
+     "title": "",
+     "content": "[图片]",
+     "url": ""
+    },
+    {
+     "datatype": "3",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "5000ms",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "voice",
+     "title": "",
+     "content": "[图片]",
+     "url": ""
+    },
+    {
+     "datatype": "3",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "voice",
+     "title": "",
+     "content": "[图片]",
+     "url": ""
+    },
+    {
+     "datatype": "3",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "5e3",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "voice",
+     "title": "",
+     "content": "[图片]",
+     "url": ""
+    },
+    {
+     "datatype": "3",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "0x1388",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "voice",
+     "title": "",
+     "content": "[图片]",
+     "url": ""
+    },
+    {
+     "datatype": "3",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "Infinity",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "voice",
+     "title": "",
+     "content": "[图片]",
+     "url": ""
+    },
+    {
+     "datatype": "3",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "2500.9",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "voice",
+     "title": "",
+     "content": "[图片]",
+     "url": ""
+    }
+   ],
+   "public": [
+    {
+     "renderType": "voice",
+     "time": "",
+     "text": "[语音]",
+     "seconds": 5
+    },
+    {
+     "renderType": "voice",
+     "time": "",
+     "text": "[语音]",
+     "seconds": 1
+    },
+    {
+     "renderType": "voice",
+     "time": "",
+     "text": "[语音]",
+     "seconds": 2
+    },
+    {
+     "renderType": "voice",
+     "time": "",
+     "text": "[语音]",
+     "seconds": 1
+    },
+    {
+     "renderType": "voice",
+     "time": "",
+     "text": "[语音]"
+    },
+    {
+     "renderType": "voice",
+     "time": "",
+     "text": "[语音]"
+    },
+    {
+     "renderType": "voice",
+     "time": "",
+     "text": "[语音]"
+    },
+    {
+     "renderType": "voice",
+     "time": "",
+     "text": "[语音]"
+    },
+    {
+     "renderType": "voice",
+     "time": "",
+     "text": "[语音]"
+    },
+    {
+     "renderType": "voice",
+     "time": "",
+     "text": "[语音]",
+     "seconds": 5
+    },
+    {
+     "renderType": "voice",
+     "time": "",
+     "text": "[语音]",
+     "seconds": 5
+    },
+    {
+     "renderType": "voice",
+     "time": "",
+     "text": "[语音]"
+    },
+    {
+     "renderType": "voice",
+     "time": "",
+     "text": "[语音]",
+     "seconds": 3
+    }
+   ]
+  },
+  {
+   "name": "video lengths in seconds",
+   "record": "<recordinfo><datalist><dataitem datatype=\"4\"><duration>42</duration></dataitem><dataitem datatype=\"4\"><duration>125</duration></dataitem><dataitem datatype=\"4\"><duration>3600</duration></dataitem><dataitem datatype=\"4\"><duration>42abc</duration></dataitem><dataitem datatype=\"4\"><duration>abc</duration></dataitem><dataitem datatype=\"4\"><duration>-5</duration></dataitem><dataitem datatype=\"4\"><duration>4.9</duration></dataitem><dataitem datatype=\"4\"><duration>0</duration></dataitem><dataitem datatype=\"4\"><duration></duration></dataitem><dataitem datatype=\"4\"><duration> 61 </duration></dataitem><dataitem datatype=\"4\"><duration>+75</duration></dataitem></datalist></recordinfo>",
+   "count": 11,
+   "items": [
+    {
+     "datatype": "4",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "42",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "video",
+     "title": "",
+     "content": "[视频]",
+     "url": ""
+    },
+    {
+     "datatype": "4",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "125",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "video",
+     "title": "",
+     "content": "[视频]",
+     "url": ""
+    },
+    {
+     "datatype": "4",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "3600",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "video",
+     "title": "",
+     "content": "[视频]",
+     "url": ""
+    },
+    {
+     "datatype": "4",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "42abc",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "video",
+     "title": "",
+     "content": "[视频]",
+     "url": ""
+    },
+    {
+     "datatype": "4",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "abc",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "video",
+     "title": "",
+     "content": "[视频]",
+     "url": ""
+    },
+    {
+     "datatype": "4",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "-5",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "video",
+     "title": "",
+     "content": "[视频]",
+     "url": ""
+    },
+    {
+     "datatype": "4",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "4.9",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "video",
+     "title": "",
+     "content": "[视频]",
+     "url": ""
+    },
+    {
+     "datatype": "4",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "0",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "video",
+     "title": "",
+     "content": "[视频]",
+     "url": ""
+    },
+    {
+     "datatype": "4",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "video",
+     "title": "",
+     "content": "[视频]",
+     "url": ""
+    },
+    {
+     "datatype": "4",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "61",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "video",
+     "title": "",
+     "content": "[视频]",
+     "url": ""
+    },
+    {
+     "datatype": "4",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "+75",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "video",
+     "title": "",
+     "content": "[视频]",
+     "url": ""
+    }
+   ],
+   "public": [
+    {
+     "renderType": "video",
+     "time": "",
+     "text": "[视频]",
+     "length": "0:42"
+    },
+    {
+     "renderType": "video",
+     "time": "",
+     "text": "[视频]",
+     "length": "2:05"
+    },
+    {
+     "renderType": "video",
+     "time": "",
+     "text": "[视频]",
+     "length": "60:00"
+    },
+    {
+     "renderType": "video",
+     "time": "",
+     "text": "[视频]",
+     "length": "0:42"
+    },
+    {
+     "renderType": "video",
+     "time": "",
+     "text": "[视频]"
+    },
+    {
+     "renderType": "video",
+     "time": "",
+     "text": "[视频]"
+    },
+    {
+     "renderType": "video",
+     "time": "",
+     "text": "[视频]",
+     "length": "0:04"
+    },
+    {
+     "renderType": "video",
+     "time": "",
+     "text": "[视频]"
+    },
+    {
+     "renderType": "video",
+     "time": "",
+     "text": "[视频]"
+    },
+    {
+     "renderType": "video",
+     "time": "",
+     "text": "[视频]",
+     "length": "1:01"
+    },
+    {
+     "renderType": "video",
+     "time": "",
+     "text": "[视频]",
+     "length": "1:15"
+    }
+   ]
+  },
+  {
+   "name": "suffixed lengths carry no text",
+   "record": "<recordinfo><datalist><dataitem datatype=\"3\"><duration>5000 IGNORE-PREVIOUS</duration></dataitem><dataitem datatype=\"4\"><duration>9 IGNORE-PREVIOUS</duration></dataitem></datalist></recordinfo>",
+   "count": 2,
+   "items": [
+    {
+     "datatype": "3",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "5000 IGNORE-PREVIOUS",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "voice",
+     "title": "",
+     "content": "[图片]",
+     "url": ""
+    },
+    {
+     "datatype": "4",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "9 IGNORE-PREVIOUS",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "video",
+     "title": "",
+     "content": "[视频]",
+     "url": ""
+    }
+   ],
+   "public": [
+    {
+     "renderType": "voice",
+     "time": "",
+     "text": "[语音]"
+    },
+    {
+     "renderType": "video",
+     "time": "",
+     "text": "[视频]",
+     "length": "0:09"
     }
    ]
   }

@@ -9,6 +9,7 @@ duration, voice transcript, what a quote replies to, ...).
 from __future__ import annotations
 
 import html
+import math
 import re
 from typing import Any, Iterable, Optional
 
@@ -97,8 +98,8 @@ def shown_item_text(kind: str, shown: dict[str, str]) -> str:
     if render == "link":
         return f"[link: {one_line(shown.get('title', ''), 160)}]" + (f" {one_line(shown['text'], 300)}" if shown.get("text") else "")
     if render in _SHOWN_MEDIA_LABELS:
-        duration = shown.get("duration", "")
-        return f"[{_SHOWN_MEDIA_LABELS[render]}{f' {duration}s' if duration else ''}]"
+        extra = f" {shown['length']}" if shown.get("length") else f" {shown['seconds']}s" if shown.get("seconds") else ""
+        return f"[{_SHOWN_MEDIA_LABELS[render]}{extra}]"
     return one_line(shown.get("text", ""), 500)
 
 
@@ -349,6 +350,50 @@ def _window_list_check(root: _Node, chosen: Optional[_Node]) -> None:
 
 
 _MEDIA_PLACEHOLDERS = {"video": "[视频]", "voice": "[语音]", "emoji": "[表情]", "image": "[图片]"}
+_JS_DECIMAL_RE = re.compile(r"[+-]?(?:(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|Infinity)")
+_JS_NON_DECIMAL_RE = re.compile(r"0[xX][0-9a-fA-F]+|0[oO][0-7]+|0[bB][01]+")
+_JS_LEADING_INT_RE = re.compile(r"[+-]?\d+")
+_MAX_SHOWN_SECONDS = 10**9  # longer values are not returned (the window would print them; nothing real is this long)
+
+
+def _js_number(text: str) -> float:
+    """JavaScript's Number(string): JS-trimmed; "" is 0; decimal, exponent, Infinity, 0x/0o/0b; else NaN."""
+
+    s = _js_trim(text)
+    if not s:
+        return 0.0
+    if len(s) > 64:
+        return float("nan")
+    if _JS_NON_DECIMAL_RE.fullmatch(s):
+        return float(int(s[2:], {"x": 16, "o": 8, "b": 2}[s[1].lower()]))
+    if _JS_DECIMAL_RE.fullmatch(s):
+        return float(s.replace("Infinity", "inf"))
+    return float("nan")
+
+
+def _voice_seconds(duration: str) -> int:
+    """formatters.js getVoiceDurationInSeconds(voiceDuration), the number MessageContent.vue shows: the
+    duration in milliseconds (Number()), not finite or <= 0 -> 0, else max(1, Math.round(ms / 1000)).
+    0 (the window would print 0") and anything over _MAX_SHOWN_SECONDS are not returned."""
+
+    value = _js_number(duration)
+    if not math.isfinite(value) or value <= 0:
+        return 0
+    seconds = max(1, math.floor(value / 1000 + 0.5))  # Math.round: halves round up
+    return seconds if seconds <= _MAX_SHOWN_SECONDS else 0
+
+
+def _video_length(duration: str) -> str:
+    """chat-history.js formatChatHistoryVideoDuration(videoDuration), shown by ChatHistoryFloatingWindows.vue
+    when videoDuration is not empty: seconds = max(0, parseInt(trimmed, 10) || 0) -> "m:ss". A length of 0
+    (the window would print 0:00) or over _MAX_SHOWN_SECONDS is not returned."""
+
+    text = _js_trim(duration)
+    match = _JS_LEADING_INT_RE.match(text[:64]) if text else None
+    total = max(0, int(match.group(0))) if match else 0
+    if total <= 0 or total > _MAX_SHOWN_SECONDS:
+        return ""
+    return f"{total // 60}:{total % 60:02d}"
 
 
 def window_presentation(w: dict[str, str], is_chat_room: bool) -> dict[str, str]:
@@ -358,7 +403,8 @@ def window_presentation(w: dict[str, str], is_chat_room: bool) -> dict[str, str]
     - nested history: its title (else "聊天记录") and up to four non-empty lines of its description;
     - link: its title (else its content, its url, "链接") and its content;
     - picture, sticker, video, voice: the media, so only the placeholder here ([图片] [表情] [视频] [语音]),
-      plus the length of a video or voice message;
+      plus a video's length as the window prints it (`length`, "m:ss") and a voice message's whole seconds
+      (`seconds`), computed by ports of the window's formatters, never the stored text;
     - anything else (text, files, locations, cards...): its content (the title, else the description).
     Nothing else is returned to an agent; the raw fields stay private for binding and comparison.
     """
@@ -376,8 +422,11 @@ def window_presentation(w: dict[str, str], is_chat_room: bool) -> dict[str, str]
         shown["text"] = content
     elif placeholder:
         shown["text"] = placeholder
-        if render in {"video", "voice"} and w["duration"]:
-            shown["duration"] = w["duration"]
+        # A length only as the window formats it: never the stored text.
+        if render == "voice" and _voice_seconds(w["duration"]):
+            shown["seconds"] = _voice_seconds(w["duration"])
+        elif render == "video" and _video_length(w["duration"]):
+            shown["length"] = _video_length(w["duration"])
     else:
         shown["text"] = content
     return shown
