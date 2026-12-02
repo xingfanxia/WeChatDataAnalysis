@@ -138,6 +138,7 @@
 
           <!-- 搜索输入区域（整合所有筛选条件） -->
           <div class="search-sidebar-input-section">
+            <SearchModeToggle :state="state" />
             <!-- 第一行：范围 + 输入框 + 搜索按钮 -->
             <div class="search-input-combined" :class="{ 'search-input-combined-focused': searchInputFocused }">
               <!-- 左侧：范围切换 -->
@@ -169,7 +170,7 @@
                 ref="messageSearchInputRef"
                 v-model="messageSearchQuery"
                 type="text"
-                placeholder="输入关键词..."
+                :placeholder="semanticSearchActive ? '用一句话描述要找的对话…' : '输入关键词...'"
                 class="search-input-inline"
                 :class="{ 'privacy-blur': privacyMode }"
                 @focus="searchInputFocused = true"
@@ -195,10 +196,10 @@
               <button
                 type="button"
                 class="search-btn-inline"
-                :disabled="messageSearchLoading"
+                :disabled="messageSearchLoading || semanticLoading"
                 @click="runMessageSearch({ reset: true, source: 'search-button' })"
               >
-                <svg v-if="messageSearchLoading" class="animate-spin w-4 h-4" fill="none" viewBox="0 0 24 24">
+                <svg v-if="messageSearchLoading || semanticLoading" class="animate-spin w-4 h-4" fill="none" viewBox="0 0 24 24">
                   <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
                   <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
                 </svg>
@@ -321,7 +322,7 @@
             </div>
 
             <!-- 会话类型（仅全局搜索） -->
-            <div v-if="messageSearchScope === 'global'" class="search-session-type-row">
+            <div v-if="messageSearchScope === 'global' && !semanticSearchActive" class="search-session-type-row">
               <button
                 type="button"
                 class="search-session-type-btn"
@@ -367,7 +368,7 @@
           </div>
 
           <!-- 搜索历史 -->
-          <div v-if="!messageSearchQuery.trim() && searchHistory.length > 0" class="search-sidebar-history">
+          <div v-if="!semanticSearchActive && !messageSearchQuery.trim() && searchHistory.length > 0" class="search-sidebar-history">
             <div class="sidebar-section-header">
               <span class="sidebar-section-title">搜索历史</span>
               <button type="button" class="sidebar-clear-btn" @click="clearSearchHistory">清空</button>
@@ -389,6 +390,8 @@
             </div>
           </div>
 
+          <SemanticSearchPanel v-if="semanticSearchActive" :state="state" />
+          <template v-else>
           <!-- 搜索状态 -->
           <div class="search-sidebar-status">
             <ErrorNotice v-if="messageSearchError" :message="messageSearchError" compact class="sidebar-status-error" />
@@ -516,6 +519,7 @@
               </div>
             </div>
           </div>
+          </template>
         </div>
       </transition>
 
@@ -1032,6 +1036,8 @@ import { computed, defineComponent, ref, watch } from 'vue'
 import ChatExportDialog from '~/components/chat/ChatExportDialog.vue'
 import ChatHistoryFloatingWindows from '~/components/chat/ChatHistoryFloatingWindows.vue'
 import LocalEditDialogs from '~/components/chat/LocalEditDialogs.vue'
+import SearchModeToggle from '~/components/chat/SearchModeToggle.vue'
+import SemanticSearchPanel from '~/components/chat/SemanticSearchPanel.vue'
 
 const PREVIEW_IMAGE_MIN_SCALE = 0.2
 const PREVIEW_IMAGE_MAX_SCALE = 8
@@ -1050,7 +1056,7 @@ const readMaybeRef = (value) => {
 
 export default defineComponent({
   name: 'ChatOverlays',
-  components: { ChatExportDialog, ChatHistoryFloatingWindows, LocalEditDialogs },
+  components: { ChatExportDialog, ChatHistoryFloatingWindows, LocalEditDialogs, SearchModeToggle, SemanticSearchPanel },
   props: {
     state: { type: Object, required: true }
   },

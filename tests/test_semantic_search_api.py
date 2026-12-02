@@ -52,6 +52,7 @@ def test_semantic_query_returns_excerpts_with_message_ids(app):
     assert top["username"] == "alice" and top["chatName"] == "Name-alice"
     assert top["matchedBy"] == ["semantic"] and top["semanticRank"] == 1
     assert top["citationMessageId"] == "message_0:Msg_alice:3"  # line with most query overlap
+    assert "搬家公司" in top["snippet"][top["citationLine"]]
     assert top["firstMessageId"] == "message_0:Msg_alice:1" and top["lastMessageId"] == "message_0:Msg_alice:3"
     assert any("搬家公司" in line for line in top["snippet"])
     assert body["keyword"] == {"used": False}

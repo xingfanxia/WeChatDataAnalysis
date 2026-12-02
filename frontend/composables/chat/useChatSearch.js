@@ -44,7 +44,8 @@ export const useChatSearch = ({
   highlightMessageId,
   searchContext,
   selectContact,
-  loadMoreMessages
+  loadMoreMessages,
+  messageSearchDelegate = null // fork: { active(), run(opts) } from useChatSemanticSearch (按意思找)
 }) => {
 const isDesktopRenderer = () => {
 if (!process.client || typeof window === 'undefined') return false
@@ -314,7 +315,8 @@ const range = String(messageSearchRangeDays.value || '')
 const sd = String(messageSearchStartDate.value || '')
 const ed = String(messageSearchEndDate.value || '')
 const st = scope === 'global' ? String(messageSearchSessionType.value || '').trim() : ''
-return [acc, scope, conv, q, range, sd, ed, st].join('|')
+const mode = messageSearchDelegate?.active?.() ? 'semantic' : ''
+return [acc, scope, conv, q, range, sd, ed, st, mode].join('|')
 }
 
 const ensureMessageSearchSendersLoaded = async () => {
@@ -395,7 +397,7 @@ if (scope === 'conversation') {
   }
 }
 
-if (msgQ) {
+if (msgQ && !messageSearchDelegate?.active?.()) {
   params.message_q = msgQ
 }
 
@@ -993,6 +995,7 @@ if (String(messageSearchQuery.value || '').trim()) {
 let messageSearchReqId = 0
 
 const runMessageSearch = async ({ reset, source = 'unknown' } = {}) => {
+if (messageSearchDelegate?.active?.()) return messageSearchDelegate.run({ reset, source })
 if (!selectedAccount.value) {
   logSearchPhase('runMessageSearch:skip:no-account', buildRunSearchLogDetails({ source, reset }))
   return

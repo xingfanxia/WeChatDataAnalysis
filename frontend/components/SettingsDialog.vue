@@ -964,6 +964,11 @@ const scrollToFocusTarget = async () => {
     scrollToSection('voice')
     return
   }
+  if (focusTarget === 'semantic') {
+    await nextTick()
+    scrollToSection('semantic')
+    return
+  }
   if (focusTarget !== 'log-file') {
     // 弹窗重新挂载后滚动区回到顶部，同步栏目标题，避免沿用上次高亮。
     await nextTick()

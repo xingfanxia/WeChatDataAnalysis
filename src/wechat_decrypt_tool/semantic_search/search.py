@@ -256,6 +256,7 @@ def render_results(
                 "firstMessageId": msg_ids[0] if msg_ids else "",
                 "lastMessageId": msg_ids[-1] if msg_ids else "",
                 "citationMessageId": msg_ids[cite] if msg_ids else "",
+                "citationLine": cite - lo,  # index of the cited line within `snippet`
                 "score": round(cand.score, 6),
                 "semanticScore": None if cand.semantic_score is None else round(cand.semantic_score, 4),
                 "semanticRank": cand.semantic_rank,

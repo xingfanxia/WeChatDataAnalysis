@@ -31,6 +31,7 @@ import VoiceTranscriptionSidebar from '~/components/chat/VoiceTranscriptionSideb
 import GroupMembersSidebar from '~/components/chat/GroupMembersSidebar.vue'
 import { useApi } from '~/composables/useApi'
 import { createEmptySearchContext, useChatSearch } from '~/composables/chat/useChatSearch'
+import { useChatSemanticSearch } from '~/composables/chat/useChatSemanticSearch'
 import { useChatSessions } from '~/composables/chat/useChatSessions'
 import { useChatMessages } from '~/composables/chat/useChatMessages'
 import { useChatExport } from '~/composables/chat/useChatExport'
@@ -450,6 +451,7 @@ const applyRouteSelection = async (options = {}) => {
   })
 }
 
+const messageSearchDelegate = {}
 const searchState = useChatSearch({
   api,
   heatColor,
@@ -471,7 +473,16 @@ const searchState = useChatSearch({
   highlightMessageId,
   searchContext,
   selectContact,
-  loadMoreMessages
+  loadMoreMessages,
+  messageSearchDelegate
+})
+const semanticSearchState = useChatSemanticSearch({
+  apiBase,
+  selectedAccount,
+  selectedContact,
+  searchState,
+  delegate: messageSearchDelegate,
+  openSettings: openSettingsDialog
 })
 
 exitSearchContext = searchState.exitSearchContext
@@ -1278,6 +1289,7 @@ const chatState = {
   isTransferReturned,
   ...messageState,
   ...searchState,
+  ...semanticSearchState,
   ...exportState,
   ...editingState,
   ...historyState,
