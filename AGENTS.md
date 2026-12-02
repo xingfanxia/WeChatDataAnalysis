@@ -70,6 +70,10 @@ not rewrites.
 - Checks: `uv run --no-sync pytest tests/<file>` for the area you changed;
   `cd frontend && npm test` for frontend logic. This is a self-use tool: run the
   focused check that covers the change, not the whole suite.
+  The whole backend suite (`uv run --no-sync pytest tests -q`) is green; a red test is a
+  regression. Upstream tests that cannot run in the fork (closed components, Windows-only,
+  no Tk, UI the fork removed, upstream's own stale tests) are skipped with a reason in
+  `tests/fork_test_policy.py`; `-rs` prints them.
 - Stop a dev server by the PID that owns its port (`lsof -ti tcp:<port>`), never
   with a name-pattern kill.
 - Temporary logs, reports and data go in `scratch/<category>/<task-key>/`.

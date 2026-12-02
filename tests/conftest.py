@@ -12,6 +12,14 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+# Fork: tests that cannot run without upstream's closed components, and why.
+from fork_test_policy import (  # noqa: E402,F401
+    _fork_upstream_mode,
+    pytest_collection_modifyitems,
+    pytest_configure,
+    pytest_pycollect_makemodule,
+)
+
 
 def _reset_test_file_logging() -> None:
     loggers = [logging.getLogger()]

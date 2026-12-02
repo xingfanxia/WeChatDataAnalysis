@@ -155,6 +155,7 @@ fork 改过的上游文件，合并时最容易冲突（都是小范围的闸门
 | `frontend/components/SettingsDialog.vue`、`frontend/pages/ai.vue` 等 | AI 助手、访问控制界面 |
 | `frontend/app.vue`、`SidebarRail.vue`、`SettingsDialog.vue`、`pages/sns.vue`、`pages/detection-result.vue`、`components/chat/ConversationPane.vue`、`ChatOverlays.vue`、`composables/chat/useChatEditing.js` | 去掉使用须知、升级/套餐/高级版入口、更新弹窗和自动弹出的提示框；修改/补录消息入口由 `frontend/lib/chat/local-editing.js` 的开关隐藏。fork 删掉的上游文件（`PlanWindow.vue`、`AdvancedFeaturesDialog.vue`、`DesktopUpdateDialog.vue`、`lib/pro-demos/`、`lib/wxcdn-card/` 等）合并时若上游有改动，继续删掉即可 |
 | `pyproject.toml`、`uv.lock` | fork 新增依赖；冲突时以合并后的 `pyproject.toml` 为准重新 `uv lock` |
+| `tests/conftest.py` | 引入 `tests/fork_test_policy.py`：fork 跑不了的上游测试按测试名跳过并写明原因。上游改名或删掉其中的测试时，收集阶段直接报错；标着「上游自己的测试与代码不一致」的几条，合并后看上游是否已修好，修好了就从清单里删掉 |
 
 上游的 `desktop/package.json` fork 没改，fork 构建配置在 `desktop/electron-builder.fork.cjs` 里从它派生，所以上游打包配置的变化会自动带进来。
 
@@ -162,7 +163,7 @@ fork 改过的上游文件，合并时最容易冲突（都是小范围的闸门
 
 ```bash
 uv sync --no-editable --extra voice-transcription --extra voice-transcription-apple --extra semantic-search-gpu
-uv run --no-sync pytest tests/test_fork_*.py
+uv run --no-sync pytest tests -q
 node --test desktop/tests/fork-standalone.test.cjs
 ```
 
