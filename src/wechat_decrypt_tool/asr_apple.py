@@ -33,6 +33,9 @@ def runtime_status() -> tuple[bool, str]:
     """(运行组件是否齐全, 不齐全时给用户看的原因)；不导入 MLX。"""
     if not is_apple_silicon():
         return False, "此模型只能在 Apple 芯片的 Mac 上运行，请选择 CPU 模型。"
+    if getattr(sys, "frozen", False):
+        # 打包版（PyInstaller）不含 MLX，也没有可以补装依赖的虚拟环境。
+        return False, "打包版应用不含 Apple GPU 运行组件，请选择 CPU 模型；Apple GPU 模型只能在后台服务（源码运行）里使用。"
     try:
         ready = all(importlib.util.find_spec(name) is not None for name in PACKAGES)
     except (ImportError, ValueError):

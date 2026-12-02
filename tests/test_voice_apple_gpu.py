@@ -46,6 +46,16 @@ def test_runtime_needs_apple_silicon_and_the_optional_extra(monkeypatch, apple, 
         assert asr_apple.EXTRA in reason
 
 
+def test_packaged_app_reports_the_runtime_as_not_shipped(monkeypatch):
+    # The packaged app has no virtualenv to install the extra into, so it must not suggest `uv sync`.
+    monkeypatch.setattr(asr_apple, "is_apple_silicon", lambda: True)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setattr(asr_apple.sys, "frozen", True, raising=False)
+    ready, reason = asr_apple.runtime_status()
+    assert ready is False
+    assert "打包版" in reason and "uv sync" not in reason
+
+
 def test_device_report_without_apple_silicon(monkeypatch):
     monkeypatch.setattr(asr_apple, "is_apple_silicon", lambda: False)
     assert asr_apple.device_report()["available"] is False

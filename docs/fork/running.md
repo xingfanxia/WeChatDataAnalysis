@@ -101,7 +101,14 @@ tools/fork/build-desktop.sh --app-only    # 只重打应用，复用 desktop/res
 - 10400 已被占用时（通常是后台服务开着），应用不会换端口，而是报错退出并提示：要么直接用浏览器打开服务，要么先 `tools/fork/service.sh stop`。这样不会有两个后端同时写同一个数据目录。
 - 想换端口：从终端启动时设 `WECHAT_TOOL_PORT`，或在设置里改端口（存进数据目录的 `desktop-settings.json`）。
 - 想用别的数据目录：从终端启动 `WDA_FORK_DATA_DIR=<目录> "/Applications/WeChatDataAnalysis Fork.app/Contents/MacOS/WeChatDataAnalysis Fork"`。
-- 打包版只验证了启动、后端就绪和界面加载。语音转写（打包时 sherpa-onnx 有子模块收集警告）、AI 助手、MCP 在打包版里还没有实测。打包版不含 `voice-transcription-apple`，Apple GPU 语音模型只在后台服务（源码运行）里可用。
+- 打包版实测（2026-12-02，在数据目录的 APFS 副本上无界面直接运行 `Contents/Resources/backend/wechat-backend`，同步和语义索引自动更新关闭）：
+  - 启动、后端就绪、界面加载。
+  - MCP：`initialize`、`tools/list`（35 个工具），概览、会话列表、消息搜索、读单条消息、找联系人、读语音转写各调一次均正常。
+  - 语音转写：通过接口下载 Zipformer（约 29 MB）、选中、`POST /api/chat/media/voice/transcription` 转写成功（CPU，约 1 秒）。打包时装上了 `sherpa-onnx-core`，PyInstaller 不再有 sherpa-onnx 子模块收集警告，只剩可选的 `sentencepiece`（Zipformer 用不到）。
+  - Apple GPU 语音模型：打包版不含 `voice-transcription-apple`，模型列表里标为不可用，选它返回 400 并提示「打包版应用不含 Apple GPU 运行组件，请选择 CPU 模型」，不崩溃；它只在后台服务（源码运行）里可用。
+  - 语义搜索：打包版没有 PyTorch，自动选 CPU 模型（a8m）。用 GPU 模型建的索引不能查：状态接口报 `modelMatches: false` 和原因，`wechat_semantic_search` 返回「索引由另一个模型建立，请重建」的说明，`/query` 返回 409 `index_model_mismatch`。在打包版里用语义搜索要先重建索引（CPU 上约 1 小时，见 [semantic-search.md](semantic-search.md)）。
+  - AI 助手：用本机的 OpenAI 兼容假服务跑了一轮，工具调用、流式事件和出处都正常。
+  - 没有实测：真实服务商（Claude、OpenAI 等）在打包版里的对话；在打包版里重建语义索引；打包版自己做同步（这次关掉了）。
 
 ### 开发模式
 
