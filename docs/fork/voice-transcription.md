@@ -109,6 +109,7 @@ curl -s $B/batch/<jobId> | jq '{status, total, completed, success, native, cache
 curl -s -X DELETE $B/batch/<jobId>                                    # 需要时取消；已转写的保留
 ```
 
+- 实际跑完的一次（2026-12-02，LaunchAgent 启动的后台服务，设备 `metal`）：21,486 条用时 91 分钟，成功 21,441 条（其中 1,186 条是微信自带转写），失败 45 条。前 15 分钟 GPU 还被另一个任务占着，约 2.4 条/秒；之后约 4 条/秒。
 - 不写 `account` 时用默认账号（`GET /api/chat/accounts` 里的 `default_account`）；多账号时写 `{"account":"<账号目录名>"}`。
 - 批量任务先扫出全部语音，有微信自带转写的直接算完成（`native`），其余逐条用当前模型识别，结果写进 `_cache/voice_transcripts.sqlite3`。中途取消或服务重启后再发起一次，已完成的命中缓存（`cached`），很快跳过。
 - 只有一个工作进程，串行识别（`concurrency` 对这类模型固定为 1）。
@@ -128,6 +129,5 @@ curl -s -X DELETE $B/batch/<jobId>                                    # 需要�
 ## 限制
 
 - 只在 Apple 芯片的 Mac 上可用；Intel Mac 和其他平台没有这个选项。
-- 后台服务以 LaunchAgent 方式运行时，工作进程能否使用 GPU 没有单独验证（开发后端从终端启动时验证过）。
 - 桌面打包版没有带 `mlx-audio`，选不了这个模型。
 - 准确率是和微信自带转写比的「一致率」，不是对人工校对稿的错误率；合成测试集是 macOS 自带的朗读声音，比真人语音干净。
