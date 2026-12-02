@@ -81,6 +81,11 @@ GPU_MODEL = ModelSpec(
 MODELS = {spec.key: spec for spec in (CPU_MODEL, GPU_MODEL)}
 GPU_EXTRA = "semantic-search-gpu"
 GPU_PACKAGES = ("torch", "transformers")
+# The documented setup (docs/fork/running.md): `uv sync` removes extras it is not given,
+# so the hint keeps the voice-transcription extras too.
+GPU_SYNC_COMMAND = (
+    "uv sync --no-editable --extra voice-transcription --extra voice-transcription-apple --extra " + GPU_EXTRA
+)
 
 MODELS_DIRNAME = "semantic_models"
 ENV_MODEL = "WECHAT_TOOL_SEMANTIC_MODEL"
@@ -103,11 +108,10 @@ def gpu_runtime() -> dict[str, Any]:
         return {"available": False, "reason": "The packaged app ships the CPU runtime only."}
     missing = [name for name in GPU_PACKAGES if importlib.util.find_spec(name) is None]
     if missing:
-        command = f"uv sync --no-editable --extra {GPU_EXTRA}"
         return {
             "available": False,
-            "reason": f"GPU runtime not installed ({', '.join(missing)} missing): {command}",
-            "installCommand": command,
+            "reason": f"GPU runtime not installed ({', '.join(missing)} missing): {GPU_SYNC_COMMAND}",
+            "installCommand": GPU_SYNC_COMMAND,
         }
     return {"available": True, "reason": ""}
 

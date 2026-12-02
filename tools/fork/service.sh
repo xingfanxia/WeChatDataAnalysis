@@ -57,7 +57,7 @@ agent_loaded() {
   launchctl print "gui/$(id -u)/$LAUNCH_AGENT_LABEL" >/dev/null 2>&1
 }
 
-SYNC_HINT="uv sync --no-editable --extra semantic-search-gpu"
+SYNC_HINT="uv sync --no-editable --extra voice-transcription --extra voice-transcription-apple --extra semantic-search-gpu"
 
 # Semantic search runs its more accurate model on the Apple GPU only when the
 # semantic-search-gpu extra is installed; otherwise it falls back to the CPU model

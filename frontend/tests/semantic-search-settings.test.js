@@ -107,7 +107,7 @@ describe('semantic search settings view model', () => {
     expect(gpu.runtime.chips.join(' ')).toContain('GPU')
     expect(gpu.runtime.hint).toBe('')
 
-    const command = 'uv sync --no-editable --extra semantic-search-gpu'
+    const command = 'uv sync --no-editable --extra voice-transcription --extra voice-transcription-apple --extra semantic-search-gpu'
     const cpu = describeSemanticStatus({ model: { ...downloadedModel, runtime: 'cpu', sizeMb: 164, selection: { gpuAvailable: false, gpuInstallCommand: command } } })
     expect(cpu.runtime.label).toBe('CPU')
     expect(cpu.runtime.size).toBe('约 164 MB')

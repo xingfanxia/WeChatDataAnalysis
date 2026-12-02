@@ -63,7 +63,8 @@ def test_gpu_runtime_needs_apple_silicon_and_the_extra(monkeypatch):
     monkeypatch.setattr(models.importlib.util, "find_spec", lambda name: None)
     runtime = models.gpu_runtime()
     assert runtime["available"] is False
-    assert f"uv sync --no-editable --extra {models.GPU_EXTRA}" in runtime["reason"]
+    assert models.GPU_SYNC_COMMAND in runtime["reason"] and runtime["installCommand"] == models.GPU_SYNC_COMMAND
+    assert "--extra semantic-search-gpu" in models.GPU_SYNC_COMMAND and "--extra voice-transcription " in models.GPU_SYNC_COMMAND
 
     monkeypatch.setattr(models.importlib.util, "find_spec", lambda name: object())
     assert models.gpu_runtime() == {"available": True, "reason": ""}
