@@ -113,15 +113,15 @@
             <button
               type="button"
               class="voice-device-cuda rounded-[5px] px-2 py-1.5 text-[11px] font-medium"
-              :class="{ 'is-active': voiceRequestedDevice === 'cuda' }"
-              :aria-checked="voiceRequestedDevice === 'cuda'"
-              :disabled="voicePanelBusy || voiceBatchActive || voiceDeviceLocked || !voiceCudaAvailable || !voiceSupportedDevices.includes('cuda')"
+              :class="{ 'is-active': voiceRequestedDevice === voiceGpuDeviceId }"
+              :aria-checked="voiceRequestedDevice === voiceGpuDeviceId"
+              :disabled="voicePanelBusy || voiceBatchActive || voiceDeviceLocked || !voiceCudaAvailable || !voiceSupportedDevices.includes(voiceGpuDeviceId)"
               role="radio"
-              @click="setVoicePanelDevice('cuda')"
-            >NVIDIA GPU</button>
+              @click="setVoicePanelDevice(voiceGpuDeviceId)"
+            >{{ labelForVoiceDevice(voiceGpuDeviceId) }}</button>
           </div>
-          <p class="voice-panel-muted mt-1.5 truncate" :title="voiceCudaDeviceName || voiceStatus.cuda?.reason || ''">
-            {{ voiceCudaAvailable ? (voiceCudaDeviceName || '已检测到可用 NVIDIA GPU') : (voiceStatus.cuda?.reason || '未检测到可用 NVIDIA GPU') }}
+          <p class="voice-panel-muted mt-1.5 truncate" :title="voiceCudaDeviceName || voiceGpuReasonText">
+            {{ voiceCudaAvailable ? (voiceCudaDeviceName || `已检测到可用 ${labelForVoiceDevice(voiceGpuDeviceId)}`) : (voiceGpuReasonText || `未检测到可用 ${labelForVoiceDevice(voiceGpuDeviceId)}`) }}
           </p>
           <p v-if="voiceDeviceLocked" class="voice-panel-warning mt-1.5 text-[11px]">推理设备由启动环境变量固定，无法在这里切换。</p>
         </section>
@@ -223,6 +223,7 @@
 
 <script>
 import { computed, defineComponent, ref, watch } from 'vue'
+import { normalizeVoiceDevice, voiceDeviceLabel as labelForVoiceDevice, voiceGpuAvailable, voiceGpuDevice, voiceGpuDeviceNames, voiceGpuReason } from '~/lib/voice-devices'
 
 const readMaybeRef = (value) => {
   if (value && typeof value === 'object' && 'value' in value) return value.value
@@ -253,23 +254,15 @@ export default defineComponent({
     const voiceCurrentModelInfo = computed(() => {
       return voiceModels.value.find((model) => String(model?.id || '') === voiceCurrentModel.value) || null
     })
-    const voiceRequestedDevice = computed(() => {
-      const device = String(voiceStatus.value.requestedDevice || voiceStatus.value.device || 'cpu').toLowerCase()
-      return device === 'cuda' ? 'cuda' : 'cpu'
-    })
-    const voiceCudaAvailable = computed(() => voiceStatus.value.cuda?.available === true)
-    const voiceCudaDeviceName = computed(() => {
-      const devices = Array.isArray(voiceStatus.value.cuda?.devices) ? voiceStatus.value.cuda.devices : []
-      return String(devices[0]?.name || '').trim()
-    })
+    const voiceRequestedDevice = computed(() => normalizeVoiceDevice(voiceStatus.value.requestedDevice || voiceStatus.value.device))
+    // fork: the GPU option is the Apple GPU on Apple silicon, NVIDIA CUDA elsewhere (lib/voice-devices.js).
+    const voiceGpuDeviceId = computed(() => voiceGpuDevice(voiceStatus.value))
+    const voiceCudaAvailable = computed(() => voiceGpuAvailable(voiceStatus.value, voiceGpuDeviceId.value))
+    const voiceCudaDeviceName = computed(() => voiceGpuDeviceNames(voiceStatus.value, voiceGpuDeviceId.value)[0] || '')
+    const voiceGpuReasonText = computed(() => voiceGpuReason(voiceStatus.value, voiceGpuDeviceId.value))
     const voiceModelLocked = computed(() => String(voiceStatus.value.modelSettingSource || '') === 'env')
     const voiceDeviceLocked = computed(() => String(voiceStatus.value.deviceSource || '') === 'env')
-    const voiceActiveDeviceLabel = computed(() => {
-      const active = String(voiceStatus.value.activeDevice || '').toLowerCase()
-      if (active === 'cuda') return 'NVIDIA GPU'
-      if (active === 'cpu') return 'CPU'
-      return voiceRequestedDevice.value === 'cuda' ? 'NVIDIA GPU' : 'CPU'
-    })
+    const voiceActiveDeviceLabel = computed(() => labelForVoiceDevice(voiceStatus.value.activeDevice || voiceRequestedDevice.value))
 
     const voiceBatchJob = computed(() => readMaybeRef(props.state.voiceBatchJob) || { status: 'idle' })
     const voiceBatchStatus = computed(() => String(voiceBatchJob.value.status || 'idle').toLowerCase())
@@ -371,8 +364,11 @@ export default defineComponent({
       voiceCurrentModel,
       voiceCurrentModelInfo,
       voiceRequestedDevice,
+      voiceGpuDeviceId,
       voiceCudaAvailable,
       voiceCudaDeviceName,
+      voiceGpuReasonText,
+      labelForVoiceDevice,
       voiceModelLocked,
       voiceDeviceLocked,
       voiceActiveDeviceLabel,
