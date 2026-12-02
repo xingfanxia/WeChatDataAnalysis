@@ -60,7 +60,8 @@ tools/fork/launchagent.sh uninstall   # 卸载并删除 plist
 - 模板是 `tools/fork/ai.ax.wechatdataanalysis.fork.plist.template`；`install` 时填入仓库路径、数据目录、端口、日志路径，以及当前 shell 里 `node`、`ffmpeg` 所在的目录（launchd 的 PATH 很短，后端解朋友圈媒体要用 node，转码要用 ffmpeg）。
 - 登录时启动；崩溃后由 launchd 重新拉起（两次启动至少间隔 30 秒）；`service.sh stop` 是正常退出，不会被拉起，下次登录才会再启动。加载着 LaunchAgent 时，`service.sh start` 会改用 `launchctl kickstart`。
 - `install --no-load` 只写 plist 不加载；`render <路径>` 只生成填好的 plist，方便先看一眼。
-- **未验证**：LaunchAgent 启动的 Python 去读微信容器（`~/Library/Containers/com.tencent.xinWeChat/...`）时，macOS 可能弹「访问其他 App 的数据」授权，也可能静默拒绝（从终端启动时用的是终端的授权）。如果服务健康但同步一直报错，到「系统设置 → 隐私与安全性 → 完全磁盘访问权限」里加入 `realpath .venv/bin/python` 输出的那个文件。
+- 读微信容器的权限：2026-12-02 在本机装上后，LaunchAgent 启动的后端能正常同步（31 个库全部跟上，无报错），没有弹授权。换一台机器时，如果服务健康但同步一直报错，多半是 macOS 拒绝了「访问其他 App 的数据」（从终端启动时用的是终端的授权）：到「系统设置 → 隐私与安全性 → 完全磁盘访问权限」里加入 `realpath .venv/bin/python` 输出的那个文件。
+- 装好服务后，用 `tools/fork/mcp-clients.sh install` 把 MCP 接到本机的 Claude Code、Codex、agy（见 [agent-access.md](agent-access.md)）。
 
 ## 方式二：桌面应用
 

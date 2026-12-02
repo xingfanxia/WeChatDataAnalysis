@@ -16,6 +16,24 @@
 
 ## 各客户端怎么接
 
+### 一条命令接好本机的 Claude Code、Codex、agy
+
+```bash
+tools/fork/mcp-clients.sh install     # 登记到三个客户端（没装的跳过）
+tools/fork/mcp-clients.sh status      # /mcp 是否应答、各客户端是否已登记
+tools/fork/mcp-clients.sh uninstall
+```
+
+脚本从后台服务的数据目录读令牌，交给各客户端自己的配置，不会打印出来；服务名默认 `wechat`。在应用里重新生成令牌后，再跑一次 `install`。各客户端的写法：
+
+- Claude Code：用户范围（所有项目可用），令牌作为请求头存在 `~/.claude.json`。
+- Codex：`codex mcp add` 没有静态请求头的选项，脚本在 `~/.codex/config.toml` 的 `[mcp_servers.wechat]` 里写入 `http_headers`。这个文件如果被 git 跟踪，脚本会跳过 Codex，不往里写令牌。
+- agy：`agy mcp add --header …`。交互模式下第一次调用会询问是否允许；无人值守（`-p`）模式不能询问，需要 `--dangerously-skip-permissions`，或在它的 `settings.json` 的 `permissions.allow` 里加 `mcp(wechat/*)`。
+
+2026-12-02 实测：Claude Code 显示已连接；Codex（`codex exec`）和 agy（`agy -p`，带上述放行规则）各通过 MCP 调用了一次 `wechat_overview`。
+
+下面是手动配置的写法。
+
 ### Claude Code
 
 ```bash
