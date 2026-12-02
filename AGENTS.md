@@ -74,6 +74,9 @@ not rewrites.
   regression. Upstream tests that cannot run in the fork (closed components, Windows-only,
   no Tk, UI the fork removed, upstream's own stale tests) are skipped with a reason in
   `tests/fork_test_policy.py`; `-rs` prints them.
+  Desktop shell: `cd desktop && node --test tests/*.test.cjs`. On macOS three upstream tests
+  in `windows-package-smoke`, `windows-private-pki-sign` and `windows-real-database-smoke`
+  fail (Windows path separators, `/var` symlink, upstream's signing hook); the rest pass.
 - Stop a dev server by the PID that owns its port (`lsof -ti tcp:<port>`), never
   with a name-pattern kill.
 - Temporary logs, reports and data go in `scratch/<category>/<task-key>/`.
