@@ -37,8 +37,8 @@
 |---|---|---|
 | 联系人头像 URL（通常是 `*.qlogo.cn`） | `/api/chat/avatar`：`head_image.db` 里没有头像、且缓存缺失或超过 7 天时 | 带浏览器 UA，失败时换几种伪造的 Referer 重试（`servicewechat.com`、`wx.qq.com`、`mp.weixin.qq.com`、`www.baidu.com`，这些只是请求头，不是去向）。`WECHAT_TOOL_AVATAR_CACHE_ENABLED=0` 可整体关掉远程头像 |
 | `*.qpic.cn`、`*.qlogo.cn`、`*.tc.qq.com` | `/api/chat/media/proxy_image`：链接卡片、引用、合并转发、朋友圈、年度总结里的图片 | 只允许这几个域名 |
-| 朋友圈 CDN（`*.qpic.cn`、`*.qlogo.cn`、`*.tc.qq.com`、`*.video.qq.com`，境外账号的 `*.c2c.wechat.com`、`*.hk.wechat.com`；`snsvideo.c2c.wechat.com` 改连 `socwxsns.video.qq.com`） | `/api/sns/media` 本地缓存没命中；`/api/sns/video_remote` 悬停实况图或点开视频；朋友圈导出 | URL 里带帖子 XML 中的 CDN token。只允许这几个域名后缀（`sns_media.is_allowed_sns_media_host`），经 `safe_fetch` 发出：只连公网地址，跟随重定向时每一跳都重新检查地址和域名 |
-| 表情 CDN | `/api/chat/media/emoji` 本地文件缺失或解不开 | |
+| 朋友圈 CDN（`*.qpic.cn`、`*.qlogo.cn`、`*.tc.qq.com`、`*.video.qq.com`，境外账号的 `*.c2c.wechat.com`、`*.hk.wechat.com`；`snsvideo.c2c.wechat.com` 改连 `socwxsns.video.qq.com`） | `/api/sns/media` 本地缓存没命中；`/api/sns/video_remote` 悬停实况图或点开视频；朋友圈导出（图片、视频、实况视频） | URL 里带帖子 XML 中的 CDN token。只允许这几个域名后缀（`sns_media.is_allowed_sns_media_host`），经 `safe_fetch` 发出：只连公网地址，跟随重定向时每一跳都重新检查地址和域名。视频边收边写临时文件（上限 2 GB）；浏览器断开或导出取消后，下载在下一个数据块停止 |
+| 表情 CDN（朋友圈评论里的表情多在 `wxapp.tc.qq.com`、`vweixinf.tc.qq.com`、`snsvideo.c2c.wechat.com`，http） | `/api/chat/media/emoji` 本地文件缺失或解不开：聊天里的表情，以及朋友圈页面上评论里的表情（按 md5 先找本地，再用帖子 XML 里的地址） | 经 `safe_fetch` |
 | 公众号图片（任意 URL） | `/api/biz/proxy_image`：打开公众号页面 | 见文末附带发现 |
 | 分享文章所在站点（多为 `mp.weixin.qq.com`） | `/api/sns/article_thumb`：朋友圈里没有缩略图的文章 | |
 | **任意第三方网站** | `/api/chat/media/favicon`：聊天里的链接卡片 | 先请求完整的分享链接（含查询参数），再取 `/favicon.ico`。滚动经过链接卡片时，对方站点就能看到你的 IP |
@@ -84,4 +84,4 @@ node --test desktop/tests/fork-standalone.test.cjs
 
 - `/api/biz/proxy_image` 不检查协议和主机，`urllib` 连 `file://` 也接受，等于能读本机文件、访问本机或局域网地址。现在靠访问控制挡住非本机来源。
 - `/api/sns/article_thumb` 只检查是不是 `http` 开头，同样能访问本机和局域网地址。
-- `proxy_image`、`favicon`、表情下载跟随重定向后都不再检查目标主机。
+- ~~`proxy_image`、`favicon`、表情下载跟随重定向后都不再检查目标主机。~~ 已改：三者都经 `safe_fetch`，每一跳都检查。

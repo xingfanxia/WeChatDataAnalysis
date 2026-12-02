@@ -601,6 +601,18 @@
                             <span v-if="seg.type === 'text'">{{ seg.content }}</span>
                             <img v-else :src="seg.emojiSrc" :alt="seg.content" class="inline-block w-[1.25em] h-[1.25em] align-text-bottom mx-px" />
                           </span>
+                          <template v-for="(emo, eidx) in getCommentEmojis(c)" :key="commentEmojiKey(post, c, eidx)">
+                            <img
+                              v-if="!hasCommentEmojiError(post, c, eidx) && getCommentEmojiSrc(emo)"
+                              :src="getCommentEmojiSrc(emo)"
+                              alt="评论表情"
+                              class="sns-comment-emoji inline-block w-10 h-10 object-contain align-middle ml-1"
+                              loading="lazy"
+                              referrerpolicy="no-referrer"
+                              @error="onCommentEmojiError(post, c, eidx)"
+                            />
+                            <span v-else class="text-gray-500 ml-1">[表情]</span>
+                          </template>
                         </span>
                         <span v-if="getCommentImages(c).length > 0" class="inline-flex flex-wrap align-middle gap-1 ml-1">
                           <button
@@ -1123,7 +1135,13 @@ import { usePrivacyStore } from '~/stores/privacy'
 import { parseTextWithEmoji } from '~/lib/wechat-emojis'
 import { SNS_SETTING_USE_CACHE_KEY, readLocalBoolSetting } from '~/lib/desktop-settings'
 import { reportServerErrorFromError, reportServerErrorFromResponse } from '~/lib/server-error-logging'
-import { isSnsCdnHost, isSnsVideoCdnHost, selectSnsImageSource } from '~/lib/sns-media-source'
+import {
+  buildSnsCommentEmojiSrc,
+  getSnsLivePhotoSource,
+  isSnsCdnHost,
+  isSnsVideoCdnHost,
+  selectSnsImageSource,
+} from '~/lib/sns-media-source'
 
 useHead({ title: '朋友圈 - 微信数据分析助手' })
 
@@ -2932,6 +2950,32 @@ const hasCommentImageError = (post, comment, idx = 0) => {
   return !!commentImageErrors.value[commentImageKey(post, comment, idx)]
 }
 
+// Sticker emojis in comments (fork; parsed from the post XML).
+const commentEmojiErrors = ref({})
+
+const getCommentEmojis = (comment) => {
+  const list = Array.isArray(comment?.emojis) ? comment.emojis : []
+  return list.filter((emoji) => emoji && typeof emoji === 'object')
+}
+
+const commentEmojiKey = (post, comment, idx = 0) => {
+  const postId = String(post?.id || post?.tid || '').trim()
+  const commentId = String(comment?.id || comment?.commentId || comment?.cmtid || '').trim()
+  const emoji = getCommentEmojis(comment)[idx]
+  return `${postId}:${commentId}:${String(emoji?.md5 || '').trim()}:${Number(idx) || 0}`
+}
+
+const getCommentEmojiSrc = (emoji) => buildSnsCommentEmojiSrc(apiBase, selectedAccount.value, emoji)
+
+const hasCommentEmojiError = (post, comment, idx = 0) => !!commentEmojiErrors.value[commentEmojiKey(post, comment, idx)]
+
+const onCommentEmojiError = (post, comment, idx = 0) => {
+  commentEmojiErrors.value = {
+    ...commentEmojiErrors.value,
+    [commentEmojiKey(post, comment, idx)]: true
+  }
+}
+
 const onCommentImageError = (post, comment, idx = 0) => {
   commentImageErrors.value = {
     ...commentImageErrors.value,
@@ -2980,11 +3024,13 @@ const livePhotoVideoErrors = ref({})
 const hasSnsMediaErrors = computed(() => (
   Object.values(mediaErrors.value || {}).some(Boolean)
   || Object.values(commentImageErrors.value || {}).some(Boolean)
+  || Object.values(commentEmojiErrors.value || {}).some(Boolean)
   || Object.values(livePhotoVideoErrors.value || {}).some(Boolean)
 ))
 const resetSnsMediaErrors = () => {
   mediaErrors.value = {}
   commentImageErrors.value = {}
+  commentEmojiErrors.value = {}
   livePhotoVideoErrors.value = {}
 }
 const livePhotoHoverVideoEl = ref(null)
@@ -3063,12 +3109,12 @@ const onLivePhotoVideoError = (postId, idx) => {
 
 const getLivePhotoVideoSrc = (post, m, idx = 0) => {
   const acc = String(selectedAccount.value || '').trim()
-  const lp = (m && typeof m === 'object') ? m.livePhoto : null
-  const rawUrl = upgradeTencentHttps(String(lp?.url || '').trim())
+  const live = getSnsLivePhotoSource(m)
+  const rawUrl = upgradeTencentHttps(live.url)
   if (!acc || !rawUrl) return ''
 
-  const token = String(lp?.token || m?.token || m?.urlAttrs?.token || '').trim()
-  const key = String(lp?.key || m?.videoKey || '').trim()
+  const token = live.token
+  const key = live.key
 
   const parts = new URLSearchParams()
   parts.set('account', acc)

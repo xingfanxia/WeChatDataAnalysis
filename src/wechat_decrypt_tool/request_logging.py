@@ -45,6 +45,7 @@ _SECRET_LOG_KEYS = {
     "xorkey",
 }
 _URL_QUERY_LOG_KEYS = {
+    "emojiurl",  # /api/chat/media/emoji: chat and Moments-comment sticker CDN URLs (fork)
     "remoteurl",
     "sourceurl",
     "url",

@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
+  buildSnsCommentEmojiSrc,
+  getSnsLivePhotoSource,
   getSnsOriginalImageSource,
   getSnsThumbnailImageSource,
   isSnsCdnHost,
@@ -134,4 +136,49 @@ test('only video CDN hosts restrict the image endpoint to covers', () => {
   assert.equal(isSnsVideoCdnHost('szwxsns.video.qq.com'), true)
   assert.equal(isSnsVideoCdnHost('mmsns.c2c.wechat.com'), false)
   assert.equal(isSnsVideoCdnHost('mmsns.qpic.cn'), false)
+})
+
+test('live photo clip keeps the token in its own URL, never the still image token', () => {
+  const media = {
+    type: 2,
+    url: 'https://mmsns.qpic.cn/sns/still/0',
+    urlAttrs: { token: 'still-token', key: 'still-key' },
+    videoKey: 'post-video-key',
+    livePhoto: {
+      url: 'http://snsvideo.c2c.wechat.com/102/20202/stodownload?encfilekey=x&token=clip-token&idx=1',
+      token: '',
+      key: 'clip-key',
+    },
+  }
+  assert.deepEqual(getSnsLivePhotoSource(media), { url: media.livePhoto.url, token: '', key: 'clip-key' })
+
+  const noKey = { ...media, livePhoto: { ...media.livePhoto, key: '' } }
+  assert.equal(getSnsLivePhotoSource(noKey).key, 'post-video-key')
+
+  // A clip URL without its own token still falls back to the media token.
+  const bare = { ...media, livePhoto: { url: 'http://snsvideo.c2c.wechat.com/x/stodownload?encfilekey=x' } }
+  assert.equal(getSnsLivePhotoSource(bare).token, 'still-token')
+  assert.deepEqual(getSnsLivePhotoSource({}), { url: '', token: '', key: '' })
+})
+
+test('comment sticker emoji goes to the chat emoji endpoint with md5, URL and AES key', () => {
+  const src = buildSnsCommentEmojiSrc('http://127.0.0.1:1/api', 'acct', {
+    md5: 'abc123',
+    url: 'http://wxapp.tc.qq.com/262/20304/stodownload?m=abc123',
+    encryptUrl: 'http://wxapp.tc.qq.com/enc',
+    aesKey: 'k1',
+  })
+  const parsed = new URL(src)
+  assert.equal(parsed.pathname, '/api/chat/media/emoji')
+  assert.equal(parsed.searchParams.get('account'), 'acct')
+  assert.equal(parsed.searchParams.get('md5'), 'abc123')
+  assert.equal(parsed.searchParams.get('emoji_url'), 'http://wxapp.tc.qq.com/262/20304/stodownload?m=abc123')
+  assert.equal(parsed.searchParams.get('aes_key'), 'k1')
+
+  const encryptedOnly = new URL(buildSnsCommentEmojiSrc('/api', 'acct', { md5: 'm', encryptUrl: 'http://x.tc.qq.com/e' }), 'http://h')
+  assert.equal(encryptedOnly.searchParams.get('emoji_url'), 'http://x.tc.qq.com/e')
+  assert.equal(encryptedOnly.searchParams.has('aes_key'), false)
+
+  assert.equal(buildSnsCommentEmojiSrc('/api', 'acct', { url: 'http://x/e' }), '')
+  assert.equal(buildSnsCommentEmojiSrc('/api', '', { md5: 'm' }), '')
 })
