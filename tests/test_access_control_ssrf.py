@@ -140,6 +140,34 @@ def test_sink_streams_the_body_under_the_same_cap(monkeypatch):
         safe_fetch.fetch_public("http://example.com/", max_bytes=1024, sink=io.BytesIO())
 
 
+def test_cancelled_fetch_never_connects(monkeypatch):
+    _dns(monkeypatch, {"example.com": PUBLIC})
+    seen = _mock_http(monkeypatch, lambda request: httpx.Response(200, content=b"ok"))
+    with pytest.raises(safe_fetch.FetchCancelled):
+        safe_fetch.fetch_public("http://example.com/", cancelled=lambda: True)
+    assert seen == []
+
+
+def test_cancel_stops_the_body_within_one_chunk(monkeypatch):
+    _dns(monkeypatch, {"example.com": PUBLIC})
+    pulled: list[int] = []
+    stop = {"now": False}
+
+    def body():
+        for i in range(100):
+            pulled.append(i)
+            if i == 3:
+                stop["now"] = True
+            yield b"x" * 1024
+
+    _mock_http(monkeypatch, lambda request: httpx.Response(200, content=body()))
+    sink = io.BytesIO()
+    with pytest.raises(safe_fetch.FetchCancelled):
+        safe_fetch.fetch_public("http://example.com/", sink=sink, cancelled=lambda: stop["now"])
+    assert len(pulled) == 4  # the chunk that saw the flag is not written, nothing after it is read
+    assert sink.getvalue() == b"x" * 3 * 1024
+
+
 def test_raster_image_accepts_only_decodable_rasters():
     data, mime = safe_fetch.raster_image(_png())
     assert mime == "image/png"

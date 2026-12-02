@@ -63,6 +63,7 @@ from .routers.sns import (  # pylint: disable=protected-access
 )
 
 # SNS remote download+decrypt helpers (shared with API endpoints).
+from . import safe_fetch
 from .sns_media import (  # pylint: disable=protected-access
     fix_sns_cdn_url as _fix_sns_cdn_url,
     get_cached_sns_remote_image as _get_cached_sns_remote_image,
@@ -150,8 +151,13 @@ async def _prefetch_sns_remote_media(
     concurrency: int = _SNS_EXPORT_DOWNLOAD_CONCURRENCY,
     should_cancel: Optional[Callable[[], None]] = None,
     on_progress: Optional[Callable[[int, int], None]] = None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> SnsRemoteMediaPrefetchResult:
-    """Populate WeFlow-style stable URL caches with bounded concurrency."""
+    """Populate WeFlow-style stable URL caches with bounded concurrency.
+
+    Once `cancel_event` is set, in-flight downloads stop within one chunk and
+    workers take no further tasks (the caller's `should_cancel` then ends the job).
+    """
     started = time.perf_counter()
     unique: dict[str, SnsRemoteMediaTask] = {}
     for task in tasks:
@@ -174,6 +180,8 @@ async def _prefetch_sns_remote_media(
     async def worker() -> None:
         nonlocal completed
         while True:
+            if cancel_event is not None and cancel_event.is_set():
+                return
             try:
                 task_id, task = queue.get_nowait()
             except asyncio.QueueEmpty:
@@ -224,6 +232,7 @@ async def _prefetch_sns_remote_media(
                             key=task.key,
                             token=task.token,
                             use_cache=use_cache,
+                            cancel_event=cancel_event,
                         )
                     else:
                         fetched = await _try_fetch_and_decrypt_sns_image_remote(
@@ -233,6 +242,7 @@ async def _prefetch_sns_remote_media(
                             token=task.token,
                             use_cache=use_cache and not force_refresh,
                             force_original=task.require_original,
+                            cancel_event=cancel_event,
                         )
                     if task.kind == "image" and fetched is not None and not _sns_cached_image_meets_task_size(fetched, task):
                         fetched = None
@@ -252,6 +262,8 @@ async def _prefetch_sns_remote_media(
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                if isinstance(exc, safe_fetch.FetchCancelled) or (cancel_event is not None and cancel_event.is_set()):
+                    return
                 result.failed += 1
                 result.missing.append(task_id)
                 url_identity = hashlib.sha256(
@@ -273,6 +285,23 @@ async def _prefetch_sns_remote_media(
     await asyncio.gather(*(worker() for _ in range(worker_count)))
     result.elapsed_seconds = time.perf_counter() - started
     return result
+
+
+_ZIP_COPY_CHUNK = 1024 * 1024
+
+
+def _zip_entry_digest(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> tuple[str, int]:
+    """sha256 and size of a ZIP entry, read in chunks."""
+    digest = hashlib.sha256()
+    size = 0
+    with archive.open(info) as source:
+        while True:
+            chunk = source.read(_ZIP_COPY_CHUNK)
+            if not chunk:
+                break
+            digest.update(chunk)
+            size += len(chunk)
+    return digest.hexdigest(), size
 
 
 def _safe_name(s: str, max_len: int = 80) -> str:
@@ -646,6 +675,15 @@ def _sns_media_token_value(media: dict[str, Any]) -> str:
     return _pick_sns_media_str(media.get("token"), url_attrs.get("token"), thumb_attrs.get("token"))
 
 
+def _live_photo_token(live_photo: dict[str, Any], media: dict[str, Any]) -> str:
+    """Token for a live photo's video. Its URL normally carries its own `token=`;
+    the still image's token belongs to a different file and would replace it."""
+    token = _pick_sns_media_str(live_photo.get("token"))
+    if token or re.search(r"[?&]token=", str(live_photo.get("url") or "")):
+        return token
+    return _sns_media_token_value(media)
+
+
 def _sns_media_key_value(media: dict[str, Any]) -> str:
     url_attrs = media.get("urlAttrs") if isinstance(media.get("urlAttrs"), dict) else {}
     thumb_attrs = media.get("thumbAttrs") if isinstance(media.get("thumbAttrs"), dict) else {}
@@ -675,13 +713,22 @@ def _sns_image_source(
 
     use_thumb = bool(prefer_thumb and thumb_url) or not original_url
     if use_thumb:
+        thumb_key = _pick_sns_media_str(
+            media.get("thumbKey"),
+            media.get("thumb_key"),
+            thumb_attrs.get("key"),
+        )
+        try:
+            is_video = int(media.get("type") or 0) == 6
+        except Exception:
+            is_video = False
+        if is_video:
+            # Fork: a video cover decrypts with the video's key, as on the page
+            # (`getSnsThumbnailImageSource`); its thumbAttrs.key is usually "0".
+            thumb_key = _pick_sns_media_str(media.get("videoKey"), thumb_key)
         return (
             thumb_url or original_url,
-            _pick_sns_media_str(
-                media.get("thumbKey"),
-                media.get("thumb_key"),
-                thumb_attrs.get("key"),
-            ),
+            thumb_key,
             _pick_sns_media_str(
                 media.get("thumbToken"),
                 media.get("thumbUrlToken"),
@@ -882,7 +929,7 @@ def _collect_sns_remote_media_tasks(
                         kind="video",
                         url=live_url,
                         key=str(live_photo.get("key") or media.get("videoKey") or ""),
-                        token=_pick_sns_media_str(live_photo.get("token")),
+                        token=_live_photo_token(live_photo, media),
                     )
                 )
     return tasks
@@ -1225,6 +1272,9 @@ class ExportProgress:
     media_prepared: int = 0
     media_copied: int = 0
     media_missing: int = 0
+    # Fork: `media_missing` split by kind (image, video, videoPoster, livePhotoVideo,
+    # commentImage, linkThumb, cover); docs/fork/exports.md says what each shows.
+    media_missing_by_kind: dict[str, int] = field(default_factory=dict)
     phase_elapsed_ms: dict[str, int] = field(default_factory=dict)
 
 
@@ -1248,6 +1298,8 @@ class ExportJob:
     options: dict[str, Any] = field(default_factory=dict)
     progress: ExportProgress = field(default_factory=ExportProgress)
     cancel_requested: bool = False
+    # Fork: set with `cancel_requested`; in-flight CDN downloads watch it and stop.
+    cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
     content_key: Optional[bytearray] = field(default=None, repr=False)
 
     def to_public_dict(self) -> dict[str, Any]:
@@ -1287,6 +1339,7 @@ class ExportJob:
                 "mediaPrepared": self.progress.media_prepared,
                 "mediaCopied": self.progress.media_copied,
                 "mediaMissing": self.progress.media_missing,
+                "mediaMissingByKind": dict(self.progress.media_missing_by_kind),
                 "phaseElapsedMs": self.progress.phase_elapsed_ms,
             },
         }
@@ -1315,6 +1368,7 @@ class SnsExportManager:
             if not job:
                 return False
             job.cancel_requested = True
+            job.cancel_event.set()
             if job.status in {"queued"}:
                 job.status = "cancelled"
                 job.finished_at = time.time()
@@ -1473,10 +1527,10 @@ class SnsExportManager:
                     if target_path not in desired_paths:
                         continue
 
-                payload = archive.read(info)
-                digest = hashlib.sha256(payload).hexdigest()
+                # Fork: hash and copy entries in chunks; a Moments video can be hundreds of MB.
+                digest, size = _zip_entry_digest(archive, info)
                 previous = current_files.get(target_path) if isinstance(current_files.get(target_path), dict) else {}
-                current_files[target_path] = {"sha256": digest, "size": len(payload)}
+                current_files[target_path] = {"sha256": digest, "size": size}
                 existing_target = (
                     (target_root / Path(*target_path.split("/"))).resolve()
                     if target_root is not None else None
@@ -1484,7 +1538,7 @@ class SnsExportManager:
                 if (
                     not reset_baseline
                     and str(previous.get("sha256") or "") == digest
-                    and int(previous.get("size") or -1) == len(payload)
+                    and int(previous.get("size") or -1) == size
                     and target_path not in missing_paths
                     and (existing_target is None or existing_target.is_file())
                 ):
@@ -1494,13 +1548,14 @@ class SnsExportManager:
                 if staging_dir not in staged_path.parents:
                     raise ValueError("Unsafe incremental export path.")
                 staged_path.parent.mkdir(parents=True, exist_ok=True)
-                staged_path.write_bytes(payload)
+                with archive.open(info) as source, staged_path.open("wb") as staged_file:
+                    shutil.copyfileobj(source, staged_file, _ZIP_COPY_CHUNK)
                 file_id = uuid.uuid4().hex
                 job.staged_files[file_id] = staged_path
                 staged.append({
                     "fileId": file_id,
                     "path": target_path,
-                    "size": len(payload),
+                    "size": size,
                     "sha256": digest,
                 })
 
@@ -1642,7 +1697,7 @@ class SnsExportManager:
             tmp_zip = self._run_job(job, account_dir)
             if job.status == "done":
                 outcome = "export_completed"
-        except _JobCancelled:
+        except (_JobCancelled, safe_fetch.FetchCancelled):
             logger.info("sns export cancelled: %s", job.export_id)
             with self._lock:
                 job.status = "cancelled"
@@ -1819,6 +1874,13 @@ class SnsExportManager:
             if self._should_cancel(job):
                 raise _JobCancelled()
 
+        def count_missing(kind: str) -> None:
+            # Fork: every media file the pages wanted but could not get, once each, by kind.
+            with self._lock:
+                job.progress.media_missing += 1
+                by_kind = job.progress.media_missing_by_kind
+                by_kind[kind] = by_kind.get(kind, 0) + 1
+
         written: set[str] = set()
         media_written: dict[str, str] = {}
         avatar_written: dict[str, str] = {}
@@ -1845,16 +1907,6 @@ class SnsExportManager:
 
         def run_async(coro):
             return loop.run_until_complete(coro)
-
-        def _pick_str(*vals: Any) -> str:
-            for v in vals:
-                try:
-                    s = str(v or "").strip()
-                except Exception:
-                    s = ""
-                if s:
-                    return s
-            return ""
 
         def _sns_media_token(m: dict[str, Any]) -> str:
             return _sns_media_token_value(m)
@@ -2049,6 +2101,7 @@ class SnsExportManager:
             media: dict[str, Any],
             idx: int,
             prefer_thumb: bool = False,
+            missing_kind: str = "image",
         ) -> str:
             m = media if isinstance(media, dict) else {}
             raw_url, key, token, source_is_original = _sns_image_source(m, prefer_thumb=prefer_thumb)
@@ -2146,6 +2199,7 @@ class SnsExportManager:
                         token=str(token or ""),
                         use_cache=use_cache,
                         force_original=source_is_original,
+                        cancel_event=job.cancel_event,
                     )
                 )
                 if res is not None and _sns_cached_image_meets_task_size(res, task):
@@ -2197,15 +2251,15 @@ class SnsExportManager:
                     mt = ""
 
             if not payload:
-                with self._lock:
-                    job.progress.media_missing += 1
+                if missing_kind:
+                    count_missing(missing_kind)
                 media_written[cache_key] = ""
                 return ""
 
             arc = _write_image_payload(zf=zf, payload=payload, media_type=mt, cache_key=cache_key, subdir="images")
             if not arc:
-                with self._lock:
-                    job.progress.media_missing += 1
+                if missing_kind:
+                    count_missing(missing_kind)
                 media_written[cache_key] = ""
                 return ""
 
@@ -2220,6 +2274,7 @@ class SnsExportManager:
             url: str,
             key: str,
             token: str,
+            missing_kind: str = "video",
         ) -> str:
             fixed = _fix_sns_cdn_url(str(url or ""), token=str(token or ""), is_video=True)
             if not fixed:
@@ -2265,11 +2320,11 @@ class SnsExportManager:
                         key=str(key or ""),
                         token=str(token or ""),
                         use_cache=use_cache,
+                        cancel_event=job.cancel_event,
                     )
                 )
             if path is None:
-                with self._lock:
-                    job.progress.media_missing += 1
+                count_missing(missing_kind)
                 media_written[cache_key] = ""
                 return ""
 
@@ -2281,8 +2336,7 @@ class SnsExportManager:
                     with self._lock:
                         job.progress.media_copied += 1
                 except Exception:
-                    with self._lock:
-                        job.progress.media_missing += 1
+                    count_missing(missing_kind)
                     media_written[cache_key] = ""
                     return ""
 
@@ -2353,6 +2407,8 @@ class SnsExportManager:
                     cn = _clean_name(comment.get("nickname") or comment.get("displayName") or comment.get("username") or "") or "未知"
                     refn = _clean_name(comment.get("refNickname") or comment.get("refUsername") or comment.get("refUserName") or "")
                     text = str(comment.get("content") or "").strip()
+                    emoji_count = len(comment.get("emojis") or []) if isinstance(comment.get("emojis"), list) else 0
+                    text = " ".join(part for part in [text, "[表情]" * emoji_count] if part)
                     prefix = f"- [{idx0}] {cn}"
                     if refn:
                         prefix += f" 回复 {refn}"
@@ -2426,16 +2482,17 @@ class SnsExportManager:
                         key=str(m0.get("videoKey") or ""),
                         token=_sns_media_token(m0),
                     )
+                    if not vid_arc:
+                        # Fork: a missing original stays visible as a placeholder (counted in mediaMissing).
+                        return '<div class="mt-2"><div class="wse-media-missing">视频未导出</div></div>'
                     poster_arc = export_image_to_zip(
                         zf=zf,
                         post=post,
                         media=m0,
                         idx=idx_group,
                         prefer_thumb=True,
+                        missing_kind="videoPoster",
                     )
-                    if not vid_arc:
-                        # Fork: a missing original stays visible as a placeholder (counted in mediaMissing).
-                        return '<div class="mt-2"><div class="wse-media-missing">视频未导出</div></div>'
                     poster_attr = f' poster="{_esc_attr(poster_arc)}"' if poster_arc else ""
                     return (
                         '<div class="mt-2 max-w-[360px]">'
@@ -2462,9 +2519,10 @@ class SnsExportManager:
                         zf=zf,
                         url=str(lp.get("url") or ""),
                         key=str(lp.get("key") or m0.get("videoKey") or ""),
-                        token=_pick_str(lp.get("token"), _sns_media_token(m0)),
+                        token=_live_photo_token(lp, m0),
                         post_id="",
                         media_id="",
+                        missing_kind="livePhotoVideo",
                     )
                     video_html = ""
                     if vid_arc:
@@ -2508,16 +2566,17 @@ class SnsExportManager:
                         key=str(m.get("videoKey") or ""),
                         token=_sns_media_token(m),
                     )
+                    if not vid_arc:
+                        cells.append('<div class="wse-media-missing">视频未导出</div>')
+                        continue
                     poster_arc = export_image_to_zip(
                         zf=zf,
                         post=post,
                         media=m,
                         idx=idx_group,
                         prefer_thumb=True,
+                        missing_kind="videoPoster",
                     )
-                    if not vid_arc:
-                        cells.append('<div class="wse-media-missing">视频未导出</div>')
-                        continue
                     poster_attr = f' poster="{_esc_attr(poster_arc)}"' if poster_arc else ""
                     cells.append(
                         '<div class="w-[116px] h-[116px] rounded-[2px] overflow-hidden bg-gray-100 border border-gray-200 flex items-center justify-center relative">'
@@ -2544,9 +2603,10 @@ class SnsExportManager:
                         zf=zf,
                         url=str(lp.get("url") or ""),
                         key=str(lp.get("key") or m.get("videoKey") or ""),
-                        token=_pick_str(lp.get("token"), _sns_media_token(m)),
+                        token=_live_photo_token(lp, m),
                         post_id="",
                         media_id="",
+                        missing_kind="livePhotoVideo",
                     )
                     video_html = ""
                     if vid_arc:
@@ -2660,7 +2720,11 @@ class SnsExportManager:
                 title0 = str(post.get("title") or "").strip()
                 media_list = post.get("media") if isinstance(post.get("media"), list) else []
                 m0 = media_list[0] if (media_list and isinstance(media_list[0], dict)) else {}
-                thumb_arc = export_image_to_zip(zf=zf, post=post, media=m0, idx=0, prefer_thumb=True) if m0 else ""
+                thumb_arc = (
+                    export_image_to_zip(zf=zf, post=post, media=m0, idx=0, prefer_thumb=True, missing_kind="")
+                    if m0 else ""
+                )
+                thumb_wanted = bool(m0) and bool(_sns_image_source(m0, prefer_thumb=True)[0])
 
                 # Best-effort: extract thumb from mp.weixin.qq.com HTML when SNS media is missing.
                 if (not thumb_arc) and content_url.lower().startswith("http"):
@@ -2681,6 +2745,8 @@ class SnsExportManager:
                                 media_written[ck] = thumb_arc
                     except Exception:
                         pass
+                if thumb_wanted and not thumb_arc:
+                    count_missing("linkThumb")
 
                 out.append('<div class="mt-2 w-full">')
                 if content_url:
@@ -2717,7 +2783,10 @@ class SnsExportManager:
                 if not title0:
                     title0 = content_url or ("音乐分享" if post_type == 42 else "外部分享")
 
-                thumb_arc = export_image_to_zip(zf=zf, post=post, media=m0, idx=0, prefer_thumb=True) if m0 else ""
+                thumb_arc = (
+                    export_image_to_zip(zf=zf, post=post, media=m0, idx=0, prefer_thumb=True, missing_kind="linkThumb")
+                    if m0 else ""
+                )
 
                 placeholder = "音乐" if post_type == 42 else "链接"
                 out.append('<div class="mt-2 w-full">')
@@ -2816,6 +2885,9 @@ class SnsExportManager:
                         out.append('<span class="text-gray-900">: ')
                         out.append(render_text_with_emojis(text))
                         out.append("</span>")
+                        # Fork: sticker emojis in comments are not downloaded into exports.
+                        comment_emojis = c.get("emojis") if isinstance(c.get("emojis"), list) else []
+                        out.append('<span class="text-gray-500">[表情]</span>' * len(comment_emojis))
                         if comment_images:
                             out.append('<span class="inline-flex flex-wrap align-middle gap-1 ml-1">')
                             for image_index, image_raw in enumerate(comment_images):
@@ -2826,8 +2898,10 @@ class SnsExportManager:
                                     media=image,
                                     idx=image_index,
                                     prefer_thumb=False,
+                                    missing_kind="commentImage",
                                 )
                                 if not image_arc:
+                                    out.append('<span class="wse-media-missing wse-media-missing--inline">图片未导出</span>')
                                     continue
                                 out.append(
                                     f'<a href="{_esc_attr(image_arc)}" target="_blank" rel="noopener noreferrer" '
@@ -2863,7 +2937,10 @@ class SnsExportManager:
             cover_post.setdefault("type", 7)
             cover_post.setdefault("id", str(cover.get("id") or "").strip())
 
-            cover_arc = export_image_to_zip(zf=zf, post=cover_post, media=m0, idx=0, prefer_thumb=False) if m0 else ""
+            cover_arc = (
+                export_image_to_zip(zf=zf, post=cover_post, media=m0, idx=0, prefer_thumb=False, missing_kind="cover")
+                if m0 else ""
+            )
             avatar_arc = export_avatar_to_zip(zf=zf, username=username, display_name=display_name)
 
             out: list[str] = []
@@ -3152,6 +3229,7 @@ class SnsExportManager:
                                 concurrency=_SNS_EXPORT_DOWNLOAD_CONCURRENCY,
                                 should_cancel=should_cancel,
                                 on_progress=update_media_prepare,
+                                cancel_event=job.cancel_event,
                             ),
                             prefetch_avatar_payloads(
                                 [str(item.get("username") or "") for item in render_prepared_users]
@@ -3499,6 +3577,7 @@ class SnsExportManager:
                                 "postsTotal": job.progress.posts_total,
                                 "mediaCopied": job.progress.media_copied,
                                 "mediaMissing": job.progress.media_missing,
+                                "mediaMissingByKind": dict(job.progress.media_missing_by_kind),
                             },
                             "entries": user_outputs,
                         },

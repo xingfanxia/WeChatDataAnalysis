@@ -159,6 +159,10 @@ body { margin: 0; font-family: "PingFang SC", "Microsoft YaHei UI", "Segoe UI", 
   display: flex; align-items: center; justify-content: center; width: 116px; height: 116px;
   border: 1px dashed #d1d5db; border-radius: 2px; background: #f9fafb; color: #9ca3af; font-size: 11px;
 }
+.wse-media-missing.wse-media-missing--inline {
+  display: inline-flex; width: 40px; height: 40px; border-radius: 6px; font-size: 10px;
+  vertical-align: middle; text-align: center; line-height: 1.2;
+}
 """.strip()
 
 CHAT_PATCH_CSS = """

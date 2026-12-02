@@ -54,7 +54,8 @@ def render_post(post: dict[str, Any], *, max_comments: int = 8) -> str:
     comments = list(post.get("comments") or [])
     for c in comments[:max_comments]:
         reply = f" → {c.get('refNickname')}" if c.get("refNickname") else ""
-        lines.append(f"    comment {one_line(c.get('nickname') or '?', 30)}{reply}: {one_line(c.get('content') or '', 300)}")
+        text = " ".join(part for part in [str(c.get("content") or ""), "[表情]" * len(c.get("emojis") or [])] if part)
+        lines.append(f"    comment {one_line(c.get('nickname') or '?', 30)}{reply}: {one_line(text, 300)}")
     if len(comments) > max_comments:
         lines.append(f"    …{len(comments) - max_comments} more comments")
     return "\n".join(lines)

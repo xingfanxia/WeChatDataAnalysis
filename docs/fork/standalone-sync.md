@@ -33,7 +33,7 @@
 5. **变化与事件**：比较每张 `Msg_<md5>` 表的 `max(local_id)` 得到每个会话的新消息；逐行比较 `SessionTable` 得到有变化的会话。随后只为这些会话重算 `session.db` 里的 `session_last_message` 预览缓存，并发出事件。
 6. **发布记录**：`output/standalone_sync/<账号>/state.json` 记下每个库发布时的镜像版本号和输出文件的 stat。镜像改了但没发布成功（例如输出库被占用），下一轮或重启后会补发；输出库被别人替换或改写时也会重新发布。
 7. **多个后端**：同一数据目录下用 `sync.lock` 选出一个后端负责同步，其他后端只读（状态 `follower`），领头的退出后下一轮接手。跟随者读到的数据同样是新的，但它自己的 SSE 推送要等接手后才有（`wechat_wait_for_messages` 不受影响，见下）。
-8. **开发时的后端**：在仓库根目录启动的后端默认数据目录是仓库的 `output/`，会把它当成自己的同步目标。只想读、不想同步时启动前设 `WECHAT_TOOL_STANDALONE_SYNC=0`，日志里会有一行 `[standalone-sync] disabled by WECHAT_TOOL_STANDALONE_SYNC=0: this backend will not sync or write the output databases`。要同步就用自己的数据目录（`WECHAT_TOOL_DATA_DIR=...`）。
+8. **开发时的后端**：在仓库根目录启动的后端默认数据目录是仓库的 `output/`，会把它当成自己的同步目标。只想读、不想同步时启动前设 `WECHAT_TOOL_STANDALONE_SYNC=0`，日志里会有一行 `[standalone-sync] disabled by WECHAT_TOOL_STANDALONE_SYNC=0: this backend will not sync or write the output databases`。这样的后端在别处请求同步时也不同步：`POST /api/standalone-sync/run`、朋友圈页和朋友圈导出开头调用的 `/api/sns/realtime/sync_latest`（返回 `status: noop`、`reason: standalone_sync_disabled`）都直接返回，不写任何文件。要同步就用自己的数据目录（`WECHAT_TOOL_DATA_DIR=...`）。
 
 ## 保留应用自己的数据
 
@@ -94,7 +94,7 @@
 - `build_source_fallback_meta()` 只在同步本身出问题时给出 `sourceFallback: true`（例如密钥缺失或不匹配、连续失败超过一分钟），文案说明当前是最近一次同步的数据；正常时不报警。
 - `/api/chat/realtime/status` 返回同步状态；健康时 `available: true`，前端照常打开实时消息流。
 - `/api/chat/realtime/messages`（SSE）改为订阅同步事件：每次同步写入新消息后，按事件里的库、表和 `local_id` 范围读出新消息，以原来的 `message` 事件格式推给前端；会话有变化但没有推送新消息时推 `conversation_updated`，前端会刷新会话列表。启动追赶阶段的事件不推。每条流最长 5 分钟后结束，前端会自动重连；不设上限的话，开着的页面会让正在退出的后端一直等这条连接（uvicorn 退出前要等流式响应结束），同步锁也一直不放。
-- 朋友圈：`sns.db` 发布后通过 `SNS_REALTIME_AUTOSYNC.publish_external_event()` 推一条 `change`；`POST /api/sns/realtime/sync_latest` 改为立即跑一次同步。
+- 朋友圈：`sns.db` 发布后通过 `SNS_REALTIME_AUTOSYNC.publish_external_event()` 推一条 `change`；`POST /api/sns/realtime/sync_latest` 改为立即跑一次同步（等这一轮完成，最多 30 秒；同步关闭时直接返回 `noop`）。
 
 ## 等待新消息（给 agent 用）
 

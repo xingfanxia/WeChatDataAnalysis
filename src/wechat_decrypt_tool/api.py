@@ -60,6 +60,7 @@ from .routers.semantic_search import router as _semantic_search_router
 from .routers.insights import router as _insights_router
 from .routers.local_edits import router as _local_edits_router
 from .access_control import install_access_control
+from .client_disconnect import install_client_disconnect_watch
 from .standalone import is_standalone
 from .standalone_sync import STANDALONE_SYNC
 
@@ -166,6 +167,7 @@ app.include_router(_standalone_sync_router)
 app.include_router(_semantic_search_router)
 app.include_router(_insights_router)
 app.include_router(_local_edits_router)
+install_client_disconnect_watch(app)  # fork: inside access control, outside the http middlewares
 install_access_control(app)
 
 

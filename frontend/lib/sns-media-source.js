@@ -95,6 +95,39 @@ export const selectSnsImageSource = (media, rawUrl = '', { preferFull = false } 
   return { kind: 'placeholder', url: '', token: '', key: '', variant: '' }
 }
 
+// A live photo's clip URL carries its own `token=`. The still image's token
+// belongs to a different file and would replace it, so it is only a fallback
+// for a clip URL without one.
+export const getSnsLivePhotoSource = (media) => {
+  const value = media && typeof media === 'object' ? media : {}
+  const live = value.livePhoto && typeof value.livePhoto === 'object' ? value.livePhoto : {}
+  const url = String(live.url ?? '').trim()
+  const attrs = value.urlAttrs && typeof value.urlAttrs === 'object' ? value.urlAttrs : {}
+  const ownToken = /[?&]token=/i.test(url)
+  return {
+    url,
+    token: firstString(live.token, ownToken ? '' : firstString(value.token, attrs.token)),
+    key: firstString(live.key, value.videoKey),
+  }
+}
+
+// Sticker emojis in Moments comments go through the chat emoji endpoint: local
+// caches by md5 first, then the CDN URL (AES-decrypted when a key is given).
+export const buildSnsCommentEmojiSrc = (apiBase, account, emoji) => {
+  const value = emoji && typeof emoji === 'object' ? emoji : {}
+  const md5 = firstString(value.md5, value.externMd5)
+  const acc = String(account ?? '').trim()
+  if (!md5 || !acc) return ''
+  const params = new URLSearchParams()
+  params.set('account', acc)
+  params.set('md5', md5)
+  const remote = firstString(value.url, value.externUrl, value.encryptUrl)
+  if (remote) params.set('emoji_url', remote)
+  const aesKey = String(value.aesKey ?? '').trim()
+  if (aesKey) params.set('aes_key', aesKey)
+  return `${String(apiBase ?? '')}/chat/media/emoji?${params.toString()}`
+}
+
 // Moments CDN hosts the backend fetches and decrypts (mirrors
 // `sns_media.is_allowed_sns_media_host`). `.c2c.wechat.com` and
 // `.hk.wechat.com` serve accounts registered outside mainland China.

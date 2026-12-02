@@ -40,6 +40,7 @@ Fork code lives in new modules so upstream merges stay small:
 | `src/wechat_decrypt_tool/standalone_export/` | unsealed exports: fork-written export styles and HTML viewer script |
 | `src/wechat_decrypt_tool/asr_apple.py`, `frontend/lib/voice-devices.js` | voice transcription on the Apple GPU (MLX) and the `metal` device in the UI (`docs/fork/voice-transcription.md`) |
 | `src/wechat_decrypt_tool/safe_fetch.py` | the only way backend code may fetch a URL that came from message data or a query parameter |
+| `src/wechat_decrypt_tool/client_disconnect.py` | tells slow GET handlers (Moments video download) that the browser left; `request.is_disconnected()` cannot see it through the `@app.middleware("http")` layers |
 | `frontend/pages/ai.vue`, `frontend/components/ai/` | AI assistant UI |
 | `desktop/src/fork-standalone.cjs`, `desktop/electron-builder.fork.cjs` | desktop shell in standalone mode (own identity, no native core/updater) and its build config |
 | `tools/fork/` | service, LaunchAgent and desktop build scripts (`docs/fork/running.md`) |

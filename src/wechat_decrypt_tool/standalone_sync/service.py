@@ -122,9 +122,20 @@ class StandaloneSyncService:
         self.events.unsubscribe(token)
 
     # -- requests and the worker -----------------------------------------
-    def run_now(self, account: Optional[str] = None, *, full: bool = False, wait: bool = True, timeout: float = 120.0) -> bool:
-        """Sync now. Returns False when `wait` timed out."""
+    @property
+    def disabled(self) -> bool:
+        """True after `start()` on a backend started with WECHAT_TOOL_STANDALONE_SYNC=0."""
+        return self._disabled
 
+    def run_now(self, account: Optional[str] = None, *, full: bool = False, wait: bool = True, timeout: float = 120.0) -> bool:
+        """Sync now. Returns False when `wait` timed out.
+
+        A backend started with WECHAT_TOOL_STANDALONE_SYNC=0 never syncs or writes
+        the output databases, so this returns at once without a cycle.
+        """
+
+        if self._disabled:
+            return True
         request = _Request(account=str(account or "").strip() or None, full=bool(full))
         with self._mu:
             worker_alive = self._thread is not None and self._thread.is_alive()

@@ -11,6 +11,8 @@ Every hop of every request:
   an https request is never redirected down to http.
 
 Bodies are size-capped, in memory or, with `sink`, streamed to a file.
+With `cancelled`, a request stops (`FetchCancelled`) before each hop and
+after each received chunk once the callback returns true.
 `raster_image()` accepts only bytes that decode as a raster image and reports
 the type it decoded, never the remote's claim.
 """
@@ -60,6 +62,10 @@ class UnsafeDestination(ValueError):
 
 class FetchTooLarge(ValueError):
     pass
+
+
+class FetchCancelled(Exception):
+    """The caller's `cancelled` callback asked the request to stop."""
 
 
 class NotAnImage(ValueError):
@@ -144,16 +150,25 @@ def fetch_public(
     max_redirects: int = DEFAULT_MAX_REDIRECTS,
     host_allowed: Optional[Callable[[str], bool]] = None,
     sink: Optional[BinaryIO] = None,
+    cancelled: Optional[Callable[[], bool]] = None,
 ) -> FetchResult:
     """Fetch `url` under the rules in the module docstring. Blocking; see `fetch_public_async`.
 
     With `sink`, the final response body is written to it chunk by chunk (still
     capped at `max_bytes`) and `FetchResult.content` is empty.
+    With `cancelled`, the request raises `FetchCancelled` before connecting each
+    hop and after each chunk once the callback returns true; a read that is
+    already waiting ends at the next chunk or the `timeout`.
     """
+
+    def check_cancelled() -> None:
+        if cancelled is not None and cancelled():
+            raise FetchCancelled("fetch cancelled")
 
     current = str(url or "").strip()
     method = method.upper()
     for _ in range(max_redirects + 1):
+        check_cancelled()
         scheme, host, port, target = split_public_url(current)
         if host_allowed is not None and not host_allowed(host):
             raise UnsafeDestination(f"host {host!r} is not allowed here")
@@ -185,6 +200,7 @@ def fetch_public(
                 total = 0
                 if method != "HEAD":
                     for chunk in response.iter_bytes():
+                        check_cancelled()
                         total += len(chunk)
                         if total > max_bytes:
                             raise FetchTooLarge("response too large")

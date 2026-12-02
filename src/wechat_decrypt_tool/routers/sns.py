@@ -7,7 +7,6 @@ import base64
 import hashlib
 import json
 import re
-import httpx
 import html # 修复&amp;转义的问题！！！
 import sqlite3
 import subprocess
@@ -34,6 +33,7 @@ from ..perf_trace import create_perf_trace
 from ..sns_realtime_autosync import SNS_REALTIME_AUTOSYNC
 from ..sns_full_sync import SNS_FULL_SYNC
 from .. import sns_media as _sns_media
+from ..client_disconnect import client_gone
 from ..wcdb_realtime import (
     WCDBRealtimeError,
     WCDB_REALTIME,
@@ -879,6 +879,32 @@ def _resolve_sns_comment_names(comments: list[dict[str, Any]], contact_db_path: 
     return resolved
 
 
+def _parse_live_photo(node: Optional[ET.Element], clean_url: Any) -> dict[str, Any]:
+    """`livePhoto` of a media item from its <LivePhoto><liveMedia> node (fork).
+
+    The clip's URL carries its own `token=`, so `token` stays empty: callers must
+    not substitute the still image's token. `key` is the clip's <enc key>.
+    """
+    if node is None:
+        return {}
+    url_el = node.find("url")
+    url = clean_url(url_el.text if url_el is not None else "")
+    if not url:
+        return {}
+    thumb_el = node.find("thumb")
+    enc_el = node.find("enc")
+    size_el = node.find("size")
+    return {
+        "url": url,
+        "thumb": clean_url(thumb_el.text if thumb_el is not None else ""),
+        "key": str(enc_el.get("key") or "").strip() if enc_el is not None else "",
+        "token": "",
+        "id": str(node.findtext("id") or "").strip(),
+        "size": dict(size_el.attrib) if size_el is not None and size_el.attrib else {},
+        "videoDuration": str(node.findtext("videoDuration") or "").strip(),
+    }
+
+
 def _parse_timeline_xml(xml_text: str, fallback_username: str) -> dict[str, Any]:
     out: dict[str, Any] = {
         "username": fallback_username,
@@ -1067,7 +1093,7 @@ def _parse_timeline_xml(xml_text: str, fallback_username: str) -> dict[str, Any]
             if not url and not thumb:
                 continue
 
-            media.append({
+            item = {
                 "type": mt,
                 "id": media_id,
                 "url": url,
@@ -1075,7 +1101,13 @@ def _parse_timeline_xml(xml_text: str, fallback_username: str) -> dict[str, Any]
                 "urlAttrs": url_attrs,
                 "thumbAttrs": thumb_attrs,
                 "size": size,
-            })
+            }
+            # Fork: live photos keep their motion clip in <LivePhoto><liveMedia>. Without
+            # the closed core this XML is the only source of the `livePhoto` field.
+            live_photo = _parse_live_photo(m.find("LivePhoto/liveMedia"), _clean_url)
+            if live_photo:
+                item["livePhoto"] = live_photo
+            media.append(item)
     except Exception:
         pass
     out["media"] = media
@@ -1235,12 +1267,41 @@ def _parse_timeline_xml(xml_text: str, fallback_username: str) -> dict[str, Any]
         likes = []
     out["likes"] = likes
 
+    def _parse_comment_emojis(comment_node: ET.Element) -> list[dict[str, Any]]:
+        # Fork: sticker emojis (<emojilist><emojiinfo><sns_emoji_data>); fetched by the page
+        # through /api/chat/media/emoji like chat stickers.
+        emojis: list[dict[str, Any]] = []
+        for info in [el for el in comment_node.iter() if _tag_lower(el) == "emojiinfo"]:
+            data = next((el for el in info if _tag_lower(el) == "sns_emoji_data"), None)
+            fields = {
+                name: (_direct_child_text(data, name) if data is not None else "")
+                for name in ("url", "encrypt_url", "extern_url", "thumb_url", "aes_key", "extern_md5")
+            }
+            md5 = _direct_child_text(info, "md5")
+            if not md5 and not (fields["url"] or fields["encrypt_url"] or fields["extern_url"]):
+                continue
+            emojis.append(
+                {
+                    "md5": md5,
+                    "url": _clean_url(fields["url"]),
+                    "encryptUrl": _clean_url(fields["encrypt_url"]),
+                    "externUrl": _clean_url(fields["extern_url"]),
+                    "externMd5": fields["extern_md5"],
+                    "thumbUrl": _clean_url(fields["thumb_url"]),
+                    "aesKey": fields["aes_key"],
+                    "width": _safe_int(_direct_child_text(info, "width")),
+                    "height": _safe_int(_direct_child_text(info, "height")),
+                }
+            )
+        return emojis
+
     comments: list[dict[str, Any]] = []
     try:
         for c in _iter_comment_nodes():
             content = _direct_child_text(c, "content")
             images = _parse_comment_images(c)
-            if not content and not images:
+            emojis = _parse_comment_emojis(c)
+            if not content and not images and not emojis:
                 continue
             comments.append(
                 {
@@ -1251,6 +1312,7 @@ def _parse_timeline_xml(xml_text: str, fallback_username: str) -> dict[str, Any]
                     "refUsername": _direct_child_text(c, "refUserName", "ref_username", "replyUsername", "reply_user_name"),
                     "refNickname": _direct_child_text(c, "refNickName", "refNickname", "replyNickname", "reply_nickname"),
                     "images": images,
+                    "emojis": emojis,
                 }
             )
     except Exception:
@@ -2007,7 +2069,13 @@ def sync_sns_realtime_timeline_latest(
     from ..standalone_sync import STANDALONE_SYNC, sync_owns_reads
 
     if sync_owns_reads():
-        # Fork: sns.db is a synced copy of WeChat's live database; sync now.
+        if STANDALONE_SYNC.disabled:
+            # Fork: WECHAT_TOOL_STANDALONE_SYNC=0 — this backend reads the existing sqlite as is.
+            return _sync_response(
+                {"status": "noop", "scanned": 0, "source": "standalone_sync", "reason": "standalone_sync_disabled"}
+            )
+        # Fork: sns.db is a synced copy of WeChat's live database; sync now
+        # (normally one short incremental cycle; waits at most 30 s).
         STANDALONE_SYNC.run_now(account_dir.name, wait=True, timeout=30.0)
         return _sync_response({"status": "ok", "scanned": 0, "source": "standalone_sync"})
 
@@ -3348,80 +3416,6 @@ def _sns_remote_video_cache_existing_path(cache_dir: Path, stem: str) -> Optiona
     return None
 
 
-async def _download_sns_remote_to_file(url: str, dest_path: Path, *, max_bytes: int) -> tuple[str, str]:
-    """Download SNS media to file (streaming) from Tencent CDN.
-
-    Returns: (content_type, x_enc)
-    """
-    u = str(url or "").strip()
-    if not u:
-        return "", ""
-
-    # Safety: only allow Tencent CDN hosts.
-    try:
-        p = urlparse(u)
-        host = str(p.hostname or "").lower()
-        if not _is_allowed_sns_media_host(host):
-            raise HTTPException(status_code=400, detail="SNS media host not allowed.")
-    except HTTPException:
-        raise
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid SNS media URL.")
-
-    base_headers = {
-        "User-Agent": "MicroMessenger Client",
-        "Accept": "*/*",
-        # Do not request compression for video streams.
-        "Connection": "keep-alive",
-    }
-
-    header_variants = [
-        {},
-        {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/107.0.0.0 Safari/537.36 MicroMessenger/7.0.20.1781(0x6700143B) WindowsWechat(0x63090719) XWEB/8351",
-            "Referer": "https://servicewechat.com/",
-            "Origin": "https://servicewechat.com",
-        },
-        {"Referer": "https://wx.qq.com/", "Origin": "https://wx.qq.com"},
-        {"Referer": "https://mp.weixin.qq.com/", "Origin": "https://mp.weixin.qq.com"},
-    ]
-
-    last_err: Exception | None = None
-    async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
-        for extra in header_variants:
-            headers = dict(base_headers)
-            headers.update(extra)
-            try:
-                if dest_path.exists():
-                    try:
-                        dest_path.unlink(missing_ok=True)
-                    except Exception:
-                        pass
-
-                total = 0
-                async with client.stream("GET", u, headers=headers) as resp:
-                    resp.raise_for_status()
-                    content_type = str(resp.headers.get("Content-Type") or "").strip()
-                    x_enc = str(resp.headers.get("x-enc") or "").strip()
-                    dest_path.parent.mkdir(parents=True, exist_ok=True)
-                    with dest_path.open("wb") as f:
-                        async for chunk in resp.aiter_bytes():
-                            if not chunk:
-                                continue
-                            total += len(chunk)
-                            if total > max_bytes:
-                                raise HTTPException(status_code=400, detail="SNS video too large.")
-                            f.write(chunk)
-                return content_type, x_enc
-            except HTTPException:
-                raise
-            except Exception as e:
-                last_err = e
-                continue
-
-    raise last_err or RuntimeError("sns remote download failed")
-
-
 def _maybe_decrypt_sns_video_file(path: Path, key: str) -> bool:
     return _sns_media.maybe_decrypt_sns_video_file(path, key)
 
@@ -3434,6 +3428,7 @@ async def _materialize_sns_remote_video(
     token: str,
     use_cache: bool,
     diagnostic_id: str = "",
+    cancel_event: Optional[threading.Event] = None,
 ) -> Optional[Path]:
     return await _sns_media.materialize_sns_remote_video(
         account_dir=account_dir,
@@ -3442,6 +3437,7 @@ async def _materialize_sns_remote_video(
         token=token,
         use_cache=use_cache,
         diagnostic_id=diagnostic_id,
+        cancel_event=cancel_event,
     )
 
 
@@ -3521,61 +3517,6 @@ def _sniff_image_mime_from_file(path: Path) -> str:
         return _detect_image_mime(head)
     except Exception:
         return ""
-
-
-async def _download_sns_remote_bytes(url: str) -> tuple[bytes, str, str]:
-    """Download SNS media bytes from Tencent CDN with a few safe header variants."""
-    u = str(url or "").strip()
-    if not u:
-        return b"", "", ""
-
-    max_bytes = 25 * 1024 * 1024
-
-    base_headers = {
-        "User-Agent": "MicroMessenger Client",
-        "Accept": "*/*",
-        "Accept-Language": "zh-CN,zh;q=0.9",
-        # Avoid brotli dependency issues; images are already compressed anyway.
-        "Accept-Encoding": "identity",
-        "Connection": "keep-alive",
-    }
-
-    # Some CDN endpoints return a small placeholder image for certain UA/Referer
-    # combinations but still respond 200. Try the simplest (base headers only)
-    # first to maximize the chance of getting the real media in one request.
-    header_variants = [
-        {},
-        # WeFlow/Electron: MicroMessenger UA + servicewechat.com referer passes some CDN anti-hotlink checks.
-        {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/107.0.0.0 Safari/537.36 MicroMessenger/7.0.20.1781(0x6700143B) WindowsWechat(0x63090719) XWEB/8351",
-            "Referer": "https://servicewechat.com/",
-            "Origin": "https://servicewechat.com",
-        },
-        {"Referer": "https://wx.qq.com/", "Origin": "https://wx.qq.com"},
-        {"Referer": "https://mp.weixin.qq.com/", "Origin": "https://mp.weixin.qq.com"},
-    ]
-
-    last_err: Exception | None = None
-    async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as client:
-        for extra in header_variants:
-            headers = dict(base_headers)
-            headers.update(extra)
-            try:
-                resp = await client.get(u, headers=headers)
-                resp.raise_for_status()
-                payload = bytes(resp.content or b"")
-                if len(payload) > max_bytes:
-                    raise HTTPException(status_code=400, detail="SNS media too large (>25MB).")
-                content_type = str(resp.headers.get("Content-Type") or "").strip()
-                x_enc = str(resp.headers.get("x-enc") or "").strip()
-                return payload, content_type, x_enc
-            except HTTPException:
-                raise
-            except Exception as e:
-                last_err = e
-                continue
-
-    raise last_err or RuntimeError("sns remote download failed")
 
 
 async def _try_fetch_and_decrypt_sns_remote(
@@ -4075,6 +4016,7 @@ async def proxy_article_thumb(url: str):
 
 @router.get("/api/sns/video_remote", summary="获取朋友圈远程视频/实况（下载解密优先）")
 async def get_sns_video_remote(
+        request: Request,
         account: Optional[str] = None,
         url: Optional[str] = None,
         token: Optional[str] = None,
@@ -4089,15 +4031,41 @@ async def get_sns_video_remote(
     except Exception:
         use_cache_flag = True
 
-    try:
-        path = await _materialize_sns_remote_video(
+    # Fork: a video of a few hundred MB takes a while to download. When the
+    # browser goes away first (closed the viewer, scrolled on), stop the transfer;
+    # the temp file is removed by `materialize_sns_remote_video`.
+    cancel_event = threading.Event()
+    download = asyncio.ensure_future(
+        _materialize_sns_remote_video(
             account_dir=account_dir,
             url=str(url or ""),
             key=str(key or ""),
             token=str(token or ""),
             use_cache=use_cache_flag,
             diagnostic_id=request_id,
+            cancel_event=cancel_event,
         )
+    )
+    try:
+        while not download.done():
+            await asyncio.wait({download}, timeout=0.5)
+            if not download.done() and await client_gone(request):
+                cancel_event.set()
+                download.cancel()
+                raise HTTPException(
+                    status_code=499,
+                    detail="Client disconnected.",
+                    headers={"X-SNS-Diagnostic-Id": request_id},
+                )
+        path = download.result()
+    except asyncio.CancelledError:
+        cancel_event.set()
+        download.cancel()
+        raise
+    except HTTPException as exc:
+        if exc.status_code == 499:
+            raise
+        raise _sns_remote_http_exception(exc, diagnostic_id=request_id) from exc
     except Exception as exc:
         raise _sns_remote_http_exception(exc, diagnostic_id=request_id) from exc
     if path is None:

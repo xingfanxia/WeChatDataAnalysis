@@ -17,7 +17,7 @@ Important notes (empirical, matches current repo behavior):
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import BinaryIO, Optional
+from typing import BinaryIO, Callable, Optional
 from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit
 import asyncio
 import atexit
@@ -78,6 +78,25 @@ _SNS_MEDIA_HOST_SUFFIXES = (
 def is_allowed_sns_media_host(host: str) -> bool:
     h = str(host or "").strip().lower()
     return bool(h) and h.endswith(_SNS_MEDIA_HOST_SUFFIXES)
+
+
+# Fork: Moments videos are streamed to a temp file (never held in memory), so the
+# cap only guards disk use. Real posts reach a few hundred MB.
+SNS_VIDEO_MAX_MB_ENV = "WECHAT_TOOL_SNS_VIDEO_MAX_MB"
+SNS_VIDEO_MAX_MB_DEFAULT = 2048
+SNS_IMAGE_MAX_BYTES = 25 * 1024 * 1024
+
+
+def sns_video_max_bytes() -> int:
+    """Largest Moments video downloaded, from `WECHAT_TOOL_SNS_VIDEO_MAX_MB` (default 2048)."""
+    raw = str(os.environ.get(SNS_VIDEO_MAX_MB_ENV) or "").strip()
+    try:
+        mb = int(raw) if raw else SNS_VIDEO_MAX_MB_DEFAULT
+    except ValueError:
+        mb = SNS_VIDEO_MAX_MB_DEFAULT
+    if mb <= 0:
+        mb = SNS_VIDEO_MAX_MB_DEFAULT
+    return mb * 1024 * 1024
 
 
 def normalize_sns_cache_url(url: str) -> str:
@@ -590,12 +609,14 @@ def _fetch_sns_cdn(
     max_bytes: int,
     too_large: str,
     sink: Optional[BinaryIO] = None,
+    cancelled: Optional[Callable[[], bool]] = None,
 ) -> safe_fetch.FetchResult:
     """One SNS CDN request through safe_fetch (public address pinned per hop; the
     SNS host allowlist is checked on every redirect hop). Blocking.
 
     A non-200/206 answer raises `httpx.HTTPStatusError` carrying the status code,
     which callers use to tell a real 404 from other upstream failures.
+    `cancelled` stops the transfer within one chunk (`safe_fetch.FetchCancelled`).
     """
     try:
         result = safe_fetch.fetch_public(
@@ -605,6 +626,7 @@ def _fetch_sns_cdn(
             max_bytes=max_bytes,
             host_allowed=is_allowed_sns_media_host,
             sink=sink,
+            cancelled=cancelled,
         )
     except safe_fetch.FetchTooLarge as exc:
         raise HTTPException(status_code=400, detail=too_large) from exc
@@ -624,10 +646,12 @@ async def _download_sns_remote_to_file(
     *,
     max_bytes: int,
     response_meta: Optional[dict[str, object]] = None,
+    cancelled: Optional[Callable[[], bool]] = None,
 ) -> tuple[str, str]:
     """Download SNS media to file (streaming) from Tencent CDN.
 
-    Returns: (content_type, x_enc)
+    The download thread owns `dest_path` and removes it when the download fails
+    or is cancelled. Returns: (content_type, x_enc)
     """
     u = str(url or "").strip()
     if not u:
@@ -635,12 +659,19 @@ async def _download_sns_remote_to_file(
     _check_sns_media_url(u)
 
     headers = {"User-Agent": "MicroMessenger Client", "Accept": "*/*"}
+    too_large = f"SNS video is larger than {max_bytes // (1024 * 1024)} MB ({SNS_VIDEO_MAX_MB_ENV})."
 
     def download() -> safe_fetch.FetchResult:
         dest_path.unlink(missing_ok=True)
         dest_path.parent.mkdir(parents=True, exist_ok=True)
-        with dest_path.open("wb") as f:
-            return _fetch_sns_cdn(u, headers=headers, max_bytes=max_bytes, too_large="SNS video too large.", sink=f)
+        try:
+            with dest_path.open("wb") as f:
+                return _fetch_sns_cdn(
+                    u, headers=headers, max_bytes=max_bytes, too_large=too_large, sink=f, cancelled=cancelled
+                )
+        except BaseException:
+            dest_path.unlink(missing_ok=True)
+            raise
 
     result = await asyncio.to_thread(download)
     content_type = result.header("Content-Type")
@@ -714,8 +745,14 @@ async def materialize_sns_remote_video(
     token: str,
     use_cache: bool,
     diagnostic_id: str = "",
+    cancel_event: Optional[threading.Event] = None,
 ) -> Optional[Path]:
-    """Download SNS video from CDN, decrypt (if needed), and return a local mp4 path."""
+    """Download SNS video from CDN, decrypt (if needed), and return a local mp4 path.
+
+    The body streams to a temp file (`sns_video_max_bytes()` cap). Setting
+    `cancel_event`, or cancelling the awaiting task, stops the transfer within
+    one chunk and removes the temp file.
+    """
     fixed_url = fix_sns_cdn_url(str(url or ""), token=str(token or ""), is_video=True)
     if not fixed_url:
         return None
@@ -736,13 +773,27 @@ async def materialize_sns_remote_video(
     cache_dir.mkdir(parents=True, exist_ok=True)
     tmp_path = cache_dir / f"{cache_stem}.mp4.{time.time_ns()}.tmp"
     response_meta: dict[str, object] = {}
+    # A cancelled await leaves the download thread running; this flag stops it.
+    stop = threading.Event()
+
+    def cancelled() -> bool:
+        return stop.is_set() or (cancel_event is not None and cancel_event.is_set())
+
     try:
         await _download_sns_remote_to_file(
             fixed_url,
             tmp_path,
-            max_bytes=200 * 1024 * 1024,
+            max_bytes=sns_video_max_bytes(),
             response_meta=response_meta,
+            cancelled=cancelled,
         )
+    except asyncio.CancelledError:
+        stop.set()
+        tmp_path.unlink(missing_ok=True)
+        raise
+    except safe_fetch.FetchCancelled:
+        tmp_path.unlink(missing_ok=True)
+        raise
     except Exception as exc:
         try:
             tmp_path.unlink(missing_ok=True)
@@ -769,9 +820,14 @@ async def materialize_sns_remote_video(
             status_code=upstream_status,
         ) from exc
 
-    # Decrypt in-place if the file isn't already a mp4.
+    # Decrypt in-place if the file isn't already a mp4 (touches only the first 128 KB).
     try:
+        if cancelled():
+            raise safe_fetch.FetchCancelled("fetch cancelled")
         await asyncio.to_thread(maybe_decrypt_sns_video_file, tmp_path, str(key or ""))
+    except (asyncio.CancelledError, safe_fetch.FetchCancelled):
+        tmp_path.unlink(missing_ok=True)
+        raise
     except Exception as exc:
         try:
             tmp_path.unlink(missing_ok=True)
@@ -981,6 +1037,7 @@ async def _download_sns_remote_bytes(
     url: str,
     *,
     response_meta: Optional[dict[str, object]] = None,
+    cancel_event: Optional[threading.Event] = None,
 ) -> tuple[bytes, str, str]:
     """Download SNS media bytes from Tencent CDN."""
     u = str(url or "").strip()
@@ -993,13 +1050,23 @@ async def _download_sns_remote_bytes(
         "Accept": "*/*",
         "Accept-Language": "zh-CN,zh;q=0.9",
     }
-    result = await asyncio.to_thread(
-        _fetch_sns_cdn,
-        u,
-        headers=headers,
-        max_bytes=25 * 1024 * 1024,
-        too_large="SNS media too large (>25MB).",
-    )
+    stop = threading.Event()
+
+    def cancelled() -> bool:
+        return stop.is_set() or (cancel_event is not None and cancel_event.is_set())
+
+    try:
+        result = await asyncio.to_thread(
+            _fetch_sns_cdn,
+            u,
+            headers=headers,
+            max_bytes=SNS_IMAGE_MAX_BYTES,
+            too_large="SNS media too large (>25MB).",
+            cancelled=cancelled,
+        )
+    except asyncio.CancelledError:
+        stop.set()
+        raise
     payload = bytes(result.content or b"")
     content_type = result.header("Content-Type")
     x_enc = result.header("x-enc")
@@ -1117,6 +1184,7 @@ async def try_fetch_and_decrypt_sns_image_remote(
     use_cache: bool,
     diagnostic_id: str = "",
     force_original: bool = False,
+    cancel_event: Optional[threading.Event] = None,
 ) -> Optional[SnsRemoteImageResult]:
     """Try WeFlow-style: download from CDN -> WxIsaac64 full-file XOR -> return bytes.
 
@@ -1191,7 +1259,10 @@ async def try_fetch_and_decrypt_sns_image_remote(
         raw, _content_type, x_enc = await _download_sns_remote_bytes(
             u_fixed,
             response_meta=response_meta,
+            cancel_event=cancel_event,
         )
+    except safe_fetch.FetchCancelled:
+        raise
     except Exception as e:
         response = getattr(e, "response", None)
         upstream_status = int(getattr(response, "status_code", 0) or 0)

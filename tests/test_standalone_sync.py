@@ -552,3 +552,29 @@ def test_realtime_status_before_first_cycle_reports_available(tmp_path, monkeypa
     live = LiveAccount(tmp_path, monkeypatch)
     payload = StandaloneSyncService().realtime_status(live.output)
     assert payload["available"] is True and payload["realtime"]["sync"]["state"] == "starting"
+
+
+def test_disabled_backend_never_syncs_even_when_asked(tmp_path, monkeypatch, standalone) -> None:
+    # WECHAT_TOOL_STANDALONE_SYNC=0: exports and the Moments page ask for a sync first;
+    # this backend must not run a cycle inline and write the output databases.
+    import wechat_decrypt_tool.standalone_sync as sync_pkg
+    from wechat_decrypt_tool.routers.sns import sync_sns_realtime_timeline_latest
+
+    live = LiveAccount(tmp_path, monkeypatch)
+    live.new_messages(10, 2)  # the live databases are ahead of the output
+    monkeypatch.setenv("WECHAT_TOOL_STANDALONE_SYNC", "0")
+    service = StandaloneSyncService()
+    service.start()
+    monkeypatch.setattr(sync_pkg, "STANDALONE_SYNC", service)
+    before = {p.name: p.read_bytes() for p in live.output.glob("*.db")}
+    cycles: list[str] = []
+    monkeypatch.setattr(service, "_run_cycle", lambda trigger, requests: cycles.append(trigger))
+    try:
+        assert service.disabled
+        assert service.run_now(ACCOUNT, wait=True, timeout=1.0) is True
+        result = sync_sns_realtime_timeline_latest(account=ACCOUNT, force=1)
+    finally:
+        service.stop()
+    assert cycles == []
+    assert result["status"] == "noop" and result["reason"] == "standalone_sync_disabled"
+    assert {p.name: p.read_bytes() for p in live.output.glob("*.db")} == before
