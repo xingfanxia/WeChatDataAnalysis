@@ -704,6 +704,9 @@ async def import_decrypted_directory(
                                     "percent": min(percent, 48),
                                     "message": f"正在复制资源文件：{copied_resources}/{total_resources}"
                                 })
+                except ImportCancelled:
+                    # 取消要原样传到外层，否则会被包成「导入资源目录失败」报给用户。
+                    raise
                 except Exception as e:
                     logger.error(f"导入 resource 目录失败: {e}")
                     raise RuntimeError(f"导入资源目录失败: {e}") from e

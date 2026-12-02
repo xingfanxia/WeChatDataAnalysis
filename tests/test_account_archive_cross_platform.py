@@ -261,6 +261,50 @@ class TestAccountArchiveCrossPlatform(unittest.TestCase):
             self.assertEqual((existing_dir / "old-data.txt").read_text(encoding="utf-8"), "old")
             self.assertFalse(list(output_dir.glob(".wxid_cross_platform.import-*")))
 
+    def test_cancel_during_resource_copy_reports_cancelled_and_keeps_existing_account(self):
+        with TemporaryDirectory() as td:
+            root = Path(td)
+            account_dir = root / "windows-output" / "wxid_cross_platform"
+            _create_account(account_dir)
+            archive_path = _export_account(account_dir, root / "exports")
+
+            output_dir = root / "mac-data" / "databases"
+            existing_dir = output_dir / "wxid_cross_platform"
+            existing_dir.mkdir(parents=True)
+            (existing_dir / "old-data.txt").write_text("old", encoding="utf-8")
+
+            async def consume_and_cancel_at_resource_copy() -> list[dict]:
+                job_id = "cancel-during-resource-copy"
+                response = await import_decrypted.import_decrypted_directory(
+                    import_path=str(archive_path),
+                    job_id=job_id,
+                )
+                events: list[dict] = []
+                async for chunk in response.body_iterator:
+                    text = chunk.decode("utf-8") if isinstance(chunk, bytes) else str(chunk)
+                    for block in text.split("\n\n"):
+                        if not block.startswith("data: "):
+                            continue
+                        event = json.loads(block[6:])
+                        events.append(event)
+                        # 31% 是「正在扫描资源文件数量」：下一步就是按批复制资源文件。
+                        if event.get("type") == "progress" and event.get("percent") == 31:
+                            import_decrypted._IMPORT_CANCEL_EVENTS[job_id].set()
+                return events
+
+            with (
+                patch.object(import_decrypted, "get_output_databases_dir", return_value=output_dir),
+                patch.object(import_decrypted, "get_data_dir", return_value=root / "mac-data"),
+            ):
+                events = asyncio.run(consume_and_cancel_at_resource_copy())
+
+            self.assertTrue(any(e.get("percent") == 31 for e in events), msg=events)
+            self.assertEqual(events[-1]["type"], "error", msg=events)
+            self.assertTrue(events[-1]["message"].startswith("导入已取消"), msg=events[-1])
+            self.assertEqual((existing_dir / "old-data.txt").read_text(encoding="utf-8"), "old")
+            self.assertFalse(list(output_dir.glob(".wxid_cross_platform.import-*")))
+            self.assertFalse(list((root / "mac-data" / "import-tmp").glob("account-archive-*")))
+
     def test_zip_path_traversal_is_rejected(self):
         with TemporaryDirectory() as td:
             archive_path = Path(td) / "unsafe.zip"
