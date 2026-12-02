@@ -62,7 +62,7 @@
                 <div class="flex items-start gap-2">
                   <div class="min-w-0 flex-1">
                     <div
-                      v-if="win.info?.isChatRoom && (rec.senderDisplayName || rec.sourcename)"
+                      v-if="rec.senderDisplayName || rec.sourcename"
                       class="text-xs text-gray-500 leading-none truncate mb-1"
                     >
                       {{ rec.senderDisplayName || rec.sourcename }}
@@ -142,6 +142,21 @@
                     :state="messageState"
                     :hide-type-footer="true"
                   />
+
+                  <div
+                    v-else-if="rec.renderType === 'file'"
+                    class="wechat-redpacket-card wechat-special-card wechat-file-card msg-radius"
+                    style="cursor: default"
+                    @contextmenu="openMediaContextMenu($event, rec, 'message')"
+                  >
+                    <div class="wechat-redpacket-content">
+                      <div class="wechat-redpacket-info wechat-file-info">
+                        <span class="wechat-file-name">{{ rec.title || rec.content || '文件' }}</span>
+                        <span v-if="rec.fileSize" class="wechat-file-size">{{ formatFileSize(rec.fileSize) }}</span>
+                      </div>
+                      <FileTypeIcon :file-name="rec.title" />
+                    </div>
+                  </div>
 
                   <div
                     v-else-if="rec.renderType === 'image'"
@@ -283,12 +298,14 @@
 
 <script>
 import { defineComponent } from 'vue'
+import FileTypeIcon from '~/components/chat/FileTypeIcon.vue'
 import MessageContent from '~/components/chat/MessageContent.vue'
+import { formatFileSize } from '~/lib/chat/formatters'
 import { linkifyMessageSegments, openMessageExternalUrl } from '~/lib/chat/message-links'
 
 export default defineComponent({
   name: 'ChatHistoryFloatingWindows',
-  components: { MessageContent },
+  components: { FileTypeIcon, MessageContent },
   props: {
     state: { type: Object, required: true }
   },
@@ -336,6 +353,7 @@ export default defineComponent({
       ...props.state,
       // 合并转发浮窗只提供播放和已有转写，不在浮窗内发起新的转写任务。
       messageState: { ...props.state, transcribeVoice: undefined },
+      formatFileSize,
       recordTextSegments,
       openRecordUrl,
       copyRecordUrl,

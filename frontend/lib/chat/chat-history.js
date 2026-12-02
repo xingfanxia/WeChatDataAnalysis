@@ -40,6 +40,21 @@ export const joinChatHistoryRecordIndexPath = (prefix, index) => {
   return base ? `${base}_${Math.trunc(idx)}` : String(Math.trunc(idx))
 }
 
+// A character reference to a character XML does not allow (control characters other than tab, line feed and
+// carriage return; surrogates; U+FFFE, U+FFFF; beyond U+10FFFF) makes the whole record unparsable. It is
+// replaced by U+FFFD, the replacement character; every other reference is kept as it is. One character that is
+// not markup, quote or space, and no element name this window reads contains it, so this cannot make, join or
+// rename an element. Over 8 significant digits is beyond U+10FFFF (not parsed further). Ported to
+// agent_api/render.py `_xml_char_ref`.
+const replaceInvalidCharRef = (match, hex, dec) => {
+  const digits = String(hex !== undefined ? hex : dec).replace(/^0+/, '') || '0'
+  if (digits.length > 8) return '\uFFFD'
+  const code = parseInt(digits, hex !== undefined ? 16 : 10)
+  const allowed = code === 0x9 || code === 0xA || code === 0xD || (code >= 0x20 && code <= 0xD7FF)
+    || (code >= 0xE000 && code <= 0xFFFD) || (code >= 0x10000 && code <= 0x10FFFF)
+  return allowed ? match : '\uFFFD'
+}
+
 export const parseChatHistoryRecord = (recordItemXml, options = {}) => {
   if (!process.client) return { info: null, items: [] }
   const opts = options && typeof options === 'object' ? options : {}
@@ -50,6 +65,7 @@ export const parseChatHistoryRecord = (recordItemXml, options = {}) => {
   const normalized = xml
     .replace(/&#x20;/g, ' ')
     .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
+    .replace(/&#(?:x([0-9a-fA-F]+)|([0-9]+));/g, replaceInvalidCharRef)
     .replace(/&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[\da-fA-F]+;)/g, '&amp;')
 
   let doc
@@ -195,6 +211,9 @@ export const parseChatHistoryRecord = (recordItemXml, options = {}) => {
       renderType = 'chatHistory'
     } else if (datatype === '5' || link) {
       renderType = 'link'
+    } else if (datatype === '8') {
+      // A file is a file card (name and size), whatever its format or checksum says.
+      renderType = 'file'
     } else if (datatype === '4' || videoFormats.has(fmt)) {
       renderType = 'video'
     } else if (datatype === '3' || audioFormats.has(fmt)) {
@@ -229,6 +248,8 @@ export const parseChatHistoryRecord = (recordItemXml, options = {}) => {
       } else {
         content = String(datadesc || '').trim()
       }
+    } else if (renderType === 'file') {
+      outTitle = datatitle
     }
 
     return {
@@ -405,6 +426,10 @@ export const createChatHistoryRecordNormalizer = ({ apiBase, getSelectedAccount,
         ? `${apiBase}/chat/media/emoji?account=${account}&md5=${encodeURIComponent(output.emojiMd5)}&username=${username}${remoteEmojiUrl ? `&emoji_url=${encodeURIComponent(remoteEmojiUrl)}` : ''}${remoteAesKey ? `&aes_key=${encodeURIComponent(remoteAesKey)}` : ''}`
         : ''
       if (!output.content || /^\[.+\]$/.test(String(output.content || '').trim())) output.content = '[表情]'
+    } else if (output.renderType === 'file') {
+      // The card prints a size only for a plain positive byte count (formatFileSize would print other text as is).
+      const dataSize = String(output.datasize || '').trim()
+      output.fileSize = /^[0-9]{1,15}$/.test(dataSize) && Number(dataSize) > 0 ? dataSize : ''
     } else if (output.renderType === 'image') {
       output.imageMd5 = pickFirstMd5(output.fullmd5, output.thumbfullmd5, output.md5)
       const srcServerId = String(output.fromnewmsgid || '').trim()

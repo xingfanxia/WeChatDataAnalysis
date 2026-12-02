@@ -31,8 +31,8 @@ FIXTURES = json.loads((Path(__file__).parent / "fixtures" / "chat_history_projec
 def test_backend_presentation_is_what_the_window_shows(case):
     from wechat_decrypt_tool.agent_api.render import window_presentation, window_record
 
-    _count, items, chat_room = window_record(case["record"])
-    assert [window_presentation(item, chat_room) for item in items] == case["public"]
+    _count, items, _chat_room = window_record(case["record"])
+    assert [window_presentation(item) for item in items] == case["public"]
 
 
 # --------------------------------------------------------------------------- 1. only what the window shows (first run on 6b2d4a1)

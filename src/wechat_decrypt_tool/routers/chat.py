@@ -104,6 +104,7 @@ from ..sqlite_diagnostics import collect_sqlite_diagnostics, format_sqlite_diagn
 from ..source_fallback import build_source_fallback_meta
 from ..standalone_sync import STANDALONE_SYNC, sync_owns_reads
 from .. import local_edits as fork_local_edits  # fork: local-edit overlay + revoked originals
+from ..agent_api import stored_record as fork_stored_record  # fork: faithful forwarded-history records
 from .chat_contacts import _load_enterprise_contact_info
 from ..wcdb_realtime import (
     WCDBRealtimeError,
@@ -3632,7 +3633,7 @@ def _append_full_messages_from_rows(
                 "objectNonceId": object_nonce_id,
                 "from": from_name,
                 "fromUsername": from_username,
-                "recordItem": record_item,
+                "recordItem": fork_stored_record.record_item_for_window(r, render_type, record_item),  # fork: the stored record document
                 "imageMd5": image_md5,
                 "imageFileId": image_file_id,
                 "imageGroupType": image_group_type,
@@ -5781,7 +5782,7 @@ def _collect_chat_messages(
                         "objectNonceId": object_nonce_id,
                         "from": from_name,
                         "fromUsername": from_username,
-                        "recordItem": record_item,
+                        "recordItem": fork_stored_record.record_item_for_window(r, render_type, record_item),  # fork: the stored record document
                         "imageMd5": image_md5,
                         "imageFileId": image_file_id,
                         "imageGroupType": image_group_type,
@@ -7182,7 +7183,7 @@ def list_chat_messages(
                         "objectNonceId": object_nonce_id,
                         "from": from_name,
                         "fromUsername": from_username,
-                        "recordItem": record_item,
+                        "recordItem": fork_stored_record.record_item_for_window(r, render_type, record_item),  # fork: the stored record document
                         "imageMd5": image_md5,
                         "imageFileId": image_file_id,
                         "emojiMd5": emoji_md5,
@@ -9179,7 +9180,7 @@ async def resolve_nested_chat_history(
                     "serverId": int(server_id),
                     "title": str(parsed.get("title") or "").strip(),
                     "content": str(parsed.get("content") or "").strip(),
-                    "recordItem": record_item,
+                    "recordItem": fork_stored_record.record_item_for_window(row, "chatHistory", record_item),  # fork: the stored record document
                     "baseUrl": base_url,
                 }
         finally:

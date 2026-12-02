@@ -184,14 +184,12 @@ def test_markup_like_text_in_the_stored_row_never_becomes_item_1s_checksum(world
     ref = world.add(STORED_VARIANTS[variant](), compressed=compressed)
     first = world.call("wechat_read_file", {"ref": ref, "item": 1})
     assert first.is_error and "belongs to item #2" not in first.text, (variant, compressed, first.text[:300])
+    # The chat page now gets the stored record document itself (`stored_record.record_item_for_window`), so
+    # the window lists exactly the stored record, with the text kept as text: item #2's own direct checksum
+    # reads in every variant. (Before, the app's decoder turned text into fields, kept the record as escaped
+    # text the window cannot display, or let item #1 take a nested checksum, and the whole row was refused.)
     second = world.call("wechat_read_file", {"ref": ref, "item": 2})
-    if variant == "escaped literal tags" and not compressed:
-        # The chat window lists exactly the stored record: item #2's own direct checksum still reads.
-        assert not second.is_error and "belongs to item #2 only" in second.text, (variant, compressed, second.text[:300])
-    else:
-        # The window lists something else (the app's decoder turned text into fields, the record was kept as
-        # escaped text it cannot display, or item #1 takes a nested checksum): the whole row is refused.
-        assert second.is_error and "cannot be confirmed" in second.text, (variant, compressed, second.text[:300])
+    assert not second.is_error and "belongs to item #2 only" in second.text, (variant, compressed, second.text[:300])
 
 
 @pytest.mark.parametrize("compressed", [False, True], ids=["plain row", "zstd row"])
