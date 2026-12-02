@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import json
 import sqlite3
 import sys
@@ -292,9 +293,20 @@ class TestAccountArchiveCrossPlatform(unittest.TestCase):
                             import_decrypted._IMPORT_CANCEL_EVENTS[job_id].set()
                 return events
 
+            # Fork: archive imports move the extracted resource folder; the batch copy (and this
+            # cancel point) only runs when the extraction is on another file system.
+            import_tmp = str(root / "mac-data" / "import-tmp")
+            real_rename = os.rename
+
+            def rename_across_file_systems(src, dst, *args, **kwargs):
+                if str(src).startswith(import_tmp):
+                    raise OSError(errno.EXDEV, "Invalid cross-device link")
+                return real_rename(src, dst, *args, **kwargs)
+
             with (
                 patch.object(import_decrypted, "get_output_databases_dir", return_value=output_dir),
                 patch.object(import_decrypted, "get_data_dir", return_value=root / "mac-data"),
+                patch.object(import_decrypted.os, "rename", rename_across_file_systems),
             ):
                 events = asyncio.run(consume_and_cancel_at_resource_copy())
 

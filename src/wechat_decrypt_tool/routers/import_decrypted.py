@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 import json
@@ -428,7 +429,22 @@ def _extract_import_archive(import_path: Path, destination: Path, check_cancel) 
             raise RuntimeError(f"归档完整性清单中的文件缺失: {missing[0]}")
 
 
-def _copy_supplemental_account_entries(info: dict, destination: Path) -> None:
+def _move_extracted_entry(src: Path, dst: Path) -> bool:
+    """Fork: rename a file or folder of the extracted archive into the staging account.
+
+    The extraction is a temporary copy that is deleted after the import, so copying from it
+    doubled the disk an import needed. A rename takes no space; it fails across file systems
+    (and nothing has changed then), so the caller copies instead.
+    """
+    try:
+        os.rename(src, dst)
+    except OSError as exc:
+        logger.info("导入归档：无法直接移动（%s），改为复制", errno.errorcode.get(exc.errno or 0, exc.errno))
+        return False
+    return True
+
+
+def _copy_supplemental_account_entries(info: dict, destination: Path, move_extracted: bool = False) -> None:
     account_source = Path(str(info.get("account_dir") or ""))
     db_source = Path(str(info.get("db_dir") or ""))
     resource_source = Path(str(info.get("resource_dir") or "")) if info.get("resource_dir") else None
@@ -442,6 +458,9 @@ def _copy_supplemental_account_entries(info: dict, destination: Path) -> None:
         if item.is_file() and item.suffix.lower() == ".db":
             continue
         target = destination / item.name
+        # Fork: only the extracted archive may be moved; a directory source is the user's own copy.
+        if move_extracted and _move_extracted_entry(item, target):
+            continue
         if item.is_dir():
             shutil.copytree(item, target, dirs_exist_ok=True, symlinks=False)
         elif item.is_file():
@@ -683,6 +702,13 @@ async def import_decrypted_directory(
                     prefer_copy_resource = info.get("source_format") in {"wxdump", "wechat_data_analysis_archive"}
                     await asyncio.to_thread(_reset_resource_dst, resource_dst)
 
+                    # Fork: the extracted archive is moved, not copied (see _move_extracted_entry).
+                    moved_resource = archive_source and await asyncio.to_thread(
+                        _move_extracted_entry, resource_src, resource_dst
+                    )
+                    if moved_resource:
+                        yield _sse({"type": "progress", "percent": 48, "message": "资源目录已移入账号目录。"})
+
                     if not prefer_copy_resource:
                         linked = await asyncio.to_thread(_try_link_resource, resource_src, resource_dst)
                         if linked:
@@ -690,7 +716,7 @@ async def import_decrypted_directory(
                         else:
                             prefer_copy_resource = True
 
-                    if prefer_copy_resource:
+                    if prefer_copy_resource and not moved_resource:
                         yield _sse({"type": "progress", "percent": 31, "message": "正在扫描资源文件数量..."})
                         resource_files = await asyncio.to_thread(_collect_resource_files, resource_src)
                         total_resources = len(resource_files)
@@ -765,7 +791,10 @@ async def import_decrypted_directory(
                         logger.info(f"账号 {account_name} 转换完成: {converted_count}/{total_wxgf} 个 .wxgf 文件")
                 
             # 6. Copy metadata and all additional account resources (sns_resource, caches, media keys, ...).
-            await asyncio.to_thread(_copy_supplemental_account_entries, info, staging_output_dir)
+            yield _sse({"type": "progress", "percent": 82, "message": "正在导入其他账号文件（微信媒体、缓存等）..."})
+            await asyncio.to_thread(
+                _copy_supplemental_account_entries, info, staging_output_dir, move_extracted=archive_source
+            )
 
             # 7. Copy or generate account.json
             def _write_imported_account_json(dst: Path, info: dict) -> None:
