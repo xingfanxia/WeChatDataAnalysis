@@ -2,12 +2,30 @@
 
 from __future__ import annotations
 
+import hashlib
+import io
+import re
 import time
 from datetime import date, datetime
 from typing import Any, Optional
 
+from ..internal_api import InternalApiError
 from ..registry import ToolContext, ToolError, ToolResult, message_ref, tool
-from ..render import compact_item, message_line, record_items_full, render_content, render_messages
+from ..render import (
+    _QUOTE_TYPE_LABELS as QUOTE_MEDIA_TYPES,
+    MAX_QUOTE_CHARS,
+    compact_item,
+    human_size,
+    message_line,
+    one_line,
+    RecordError,
+    parse_record_document,
+    project_displayed_record,
+    record_from_message,
+    shown_item_text,
+    render_content,
+    render_messages,
+)
 from ..resolve import Chat, account_arg, chat_for_username, resolve_chat, resolve_member
 from ..timeparse import TIME_ARG_HELP, format_ts, local_tz_label, resolve_range
 from ._util import ACCOUNT_PROP, clip_text, int_arg, parse_ref
@@ -33,7 +51,42 @@ RENDER_TYPES = [
 # --------------------------------------------------------------------------- backend calls
 
 
+def chat_tables(username: str) -> set[str]:
+    """Table names (lower case) the backend uses for a chat's messages: `Msg_<md5>` or `Chat_<md5>`."""
+
+    digest = hashlib.md5(str(username).encode("utf-8")).hexdigest()
+    return {f"msg_{digest}", f"chat_{digest}"}
+
+
+def check_message_in_chat(username: str, message_id: str) -> None:
+    """Refuse a message id that names another chat's table.
+
+    A message id is `<db>:<table>:<local id>`, and the table is `Msg_<md5(chat
+    username)>` (`_resolve_msg_table_name`). The backend reads the table named in
+    the id, so without this check a ref like `[[msg:<chat A>|<db>:Msg_<md5(B)>:<n>]]`
+    would return chat B's message under chat A's name, and the assistant's
+    per-conversation scope (which checks the chat in the ref) would not see it.
+    The table must equal one of the chat's own names, not merely contain its
+    digest. Locally added messages (`local:...`) are looked up per chat by the
+    backend.
+    """
+
+    if str(message_id).startswith("local:"):
+        return
+    parts = str(message_id).split(":", 2)
+    table = parts[1].strip().lower() if len(parts) == 3 else ""
+    if table and table not in chat_tables(username):
+        raise ToolError("That message id does not belong to the chat in the ref. Pass the [[msg:...]] tag exactly as a tool returned it.")
+
+
+HIDDEN_MESSAGE = (
+    "This message is hidden in the owner's app (hidden locally); its content, attachments and quoted text "
+    "are not available to tools."
+)
+
+
 async def _around(context: ToolContext, username: str, account: Optional[str], anchor_id: str, before: int, after: int):
+    check_message_in_chat(username, anchor_id)
     data = await context.api.get(
         "/api/chat/messages/around",
         {"account": account, "username": username, "anchor_id": anchor_id, "before": before, "after": after},
@@ -43,6 +96,26 @@ async def _around(context: ToolContext, username: str, account: Optional[str], a
     if not (0 <= index < len(messages)) or str(messages[index].get("id")) != anchor_id:
         index = next((i for i, m in enumerate(messages) if str(m.get("id")) == anchor_id), -1)
     return messages, index
+
+
+async def load_ref(context: ToolContext, ref: Any, account: Optional[str], *, before: int = 0, after: int = 0):
+    """The one way ref-taking tools read a message: `(username, message_id, messages, anchor index)`.
+
+    Refuses a ref whose id names another chat's table, a missing message, and a
+    message the owner hid in this app: the backend still returns a hidden anchor
+    (content blanked, attachment fields kept) so the UI can draw its placeholder,
+    but no tool renders it, returns its fields or looks up its media or file.
+    """
+
+    username, message_id = parse_ref(ref)
+    messages, index = await _around(context, username, account, message_id, before, after)
+    if index < 0:
+        raise ToolError("Message not found for that ref.")
+    anchor = messages[index]
+    check_message_in_chat(username, str(anchor.get("id") or message_id))
+    if anchor.get("localHidden"):
+        raise ToolError(HIDDEN_MESSAGE)
+    return username, message_id, messages, index
 
 
 async def _month_counts(context: ToolContext, username: str, account: Optional[str], year: int, month: int) -> dict[str, int]:
@@ -126,6 +199,8 @@ class _Filter:
         return bool(self.types or self.sender or self.sender_is_me)
 
     def keep(self, m: dict[str, Any]) -> bool:
+        if m.get("localHidden"):  # a hidden anchor the backend returned for positioning; never listed
+            return False
         if self.types and str(m.get("renderType") or "") not in self.types:
             return False
         if self.sender_is_me and not m.get("isSent"):
@@ -398,12 +473,12 @@ def _messages_result(chat: Chat, msgs: list[dict[str, Any]], *, more: bool, next
 )
 async def get_message_context(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
     account = account_arg(context, arguments)
-    username, message_id = parse_ref(arguments.get("ref"))
     before = int_arg(arguments, "before", 15, 0, 100)
     after = int_arg(arguments, "after", 15, 0, 100)
-    messages, index = await _around(context, username, account, message_id, before, after)
-    if index < 0:
-        raise ToolError("Message not found for that ref.")
+    username, message_id, messages, index = await load_ref(context, arguments.get("ref"), account, before=before, after=after)
+    anchor = messages[index]
+    messages = [m for m in messages if m is anchor or not m.get("localHidden")]
+    index = messages.index(anchor)
     chat = await chat_for_username(context, username, account=account)
     lines = [f"Chat: {chat.describe()} ({local_tz_label()})"]
     for i, m in enumerate(messages):
@@ -423,9 +498,10 @@ async def get_message_context(context: ToolContext, arguments: dict[str, Any]) -
     name="wechat_get_message",
     title="One message in full",
     description=(
-        "Full details of one message by citation tag: every parsed field, the complete text, link URL, file "
-        "name/size, transfer details, voice transcript, and for forwarded chat histories the full list of "
-        "forwarded messages. Use wechat_get_image for picture content."
+        "Full details of one message by citation tag: every parsed field, the complete text, the quoted message "
+        "in full, link URL, file name/size, a video's length and size, transfer details, voice transcript, and "
+        "for forwarded chat histories the numbered list of forwarded messages (#1, #2, ...). Use wechat_get_image "
+        "for picture content and wechat_read_file for a file's text."
     ),
     input_schema={
         "type": "object",
@@ -438,30 +514,313 @@ async def get_message_context(context: ToolContext, arguments: dict[str, Any]) -
 )
 async def get_message(context: ToolContext, arguments: dict[str, Any]) -> ToolResult:
     account = account_arg(context, arguments)
-    username, message_id = parse_ref(arguments.get("ref"))
-    messages, index = await _around(context, username, account, message_id, 0, 0)
-    if index < 0:
-        raise ToolError("Message not found for that ref.")
+    username, message_id, messages, index = await load_ref(context, arguments.get("ref"), account)
     m = messages[index]
     chat = await chat_for_username(context, username, account=account)
+    render_type = str(m.get("renderType") or "")
     lines = [
         f"Chat: {chat.describe()}",
         f"Time: {format_ts(m.get('createTime'), seconds=True)} ({local_tz_label()})",
         f"Sender: {'Me' if m.get('isSent') else (m.get('senderDisplayName') or m.get('senderUsername') or '?')}"
         f" (username={m.get('senderUsername') or ''})",
-        f"Type: {m.get('renderType')}",
+        f"Type: {render_type}",
         f"Rendered: {render_content(m)}",
         f"Ref: {message_ref(username, message_id)}",
     ]
     full_text = str(m.get("content") or "")
     if full_text and len(full_text) > 200:
         lines.append("Full text:\n" + full_text[:20000])
-    records = record_items_full(str(m.get("recordItem") or "")) if m.get("renderType") == "chatHistory" else []
+    quoted = str(m.get("quoteContent") or "").strip()
+    if render_type == "quote" and len(quoted) > MAX_QUOTE_CHARS and str(m.get("quoteType") or "") not in QUOTE_MEDIA_TYPES:
+        lines.append(f"Quoted message in full ({one_line(m.get('quoteTitle') or 'a message', 40)}):\n" + quoted[:QUOTE_FULL_CHARS])
+    video: dict[str, Any] = {}
+    if render_type == "video":
+        video = await video_meta(context, username, str(m.get("id") or message_id), account)
+        described = describe_video(video)
+        lines.append(f"Video: {described or 'length unknown'}. wechat_get_image shows its cover.")
+    elif render_type == "file":
+        lines.append("Read the file's text with wechat_read_file (text, PDF, Word, Excel and PowerPoint files).")
+    records: list[dict[str, str]] = []
+    total = 0
+    confirmed = False
+    if render_type == "chatHistory":
+        # Numbers come from the stored record (the binding path) whenever it can be read; the app's parsed
+        # text is only a fallback for showing the items, and then none of them can be opened.
+        # What is shown is always what the chat window lists (`project_displayed_record`); numbers and
+        # files come from the stored record, which must agree with it in every value shown.
+        try:
+            total, _stored, records = await stored_forwarded_items(context, username, str(m.get("id") or message_id),
+                                                                   account, str(m.get("recordItem") or ""))
+            confirmed = True
+        except ToolError as stored_error:
+            try:
+                total, records = project_displayed_record(str(m.get("recordItem") or ""), MAX_FORWARDED_ITEMS)
+            except RecordError as exc:
+                lines.append(f"Forwarded messages: not shown ({exc}).")
+            if records:
+                lines.append(f"{stored_error} Items are listed as the app shows them and cannot be opened.")
     if records:
-        lines.append(f"Forwarded messages ({len(records)}):")
-        for r in records:
-            lines.append(f"  {r['time']} {r['sender']}: {r['text'][:500]}")
+        more = f", the first {len(records)} listed" if total > len(records) else ""
+        lines.append(f"Forwarded messages ({total}{more}):")
+        media = False
+        for number, r in enumerate(records, start=1):
+            # Only what the chat window shows for the item (`render.window_presentation`).
+            shown = r["shown"]
+            mark = "" if confirmed or r["kind"] not in {"image", "video", "sticker", "file"} else " (cannot be confirmed)"
+            head = f"  #{number}" + (f" {shown['time']}" if shown.get("time") else "") + (f" {shown['sender']}" if shown.get("sender") else "")
+            lines.append(f"{head}: {shown_item_text(r['kind'], shown)}{mark}")
+            media = media or r["kind"] in {"image", "video", "sticker", "file"}
+        if media and confirmed:
+            lines.append(
+                "Pictures, video covers and stickers of these items: wechat_get_image with this ref and item=<#>; "
+                "files: wechat_read_file with this ref and item=<#>."
+            )
     structured = {"chat": chat.to_dict(), "message": compact_item(m, drop={"recordItem"})}
+    if video:
+        structured["video"] = video
     if records:
-        structured["forwarded"] = records
+        structured["forwarded"] = [{"item": n, "kind": r["kind"], **r["shown"]} for n, r in enumerate(records, start=1)]
     return ToolResult(text=clip_text("\n".join(lines)), structured=structured)
+
+
+QUOTE_FULL_CHARS = 4000
+_RAW_MESSAGE_ID_RE = re.compile(r"^[A-Za-z0-9_\-]{1,64}:[A-Za-z0-9_]{1,80}:\d{1,12}$")
+_ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
+RAW_XML_MAX_BYTES = 1024 * 1024  # cap of `_raw_xml`'s own decoding (hex bytes, zstd frames; plain text passes as is)
+# and of `_column_state` (every column read to bind a forwarded record: serialized size, then decoded size)
+_ZSTD_MAX_WINDOW = 1 << 21
+
+
+def _int(value: Any) -> int:
+    try:
+        return int(str(value or "").strip() or 0)
+    except ValueError:
+        return 0
+
+
+def _raw_xml(value: Any) -> str:
+    """Message XML from a /api/chat/messages/raw column (text, or hex of a zstd frame).
+
+    Text that already looks like XML is returned unchanged. Only what this helper decodes itself is
+    bounded, the same way as the forwarded-record path: hex is size-checked before any copy or
+    conversion and checked linearly (`_hex_column_bytes`), and a zstd frame is decompressed by streaming
+    (`_bounded_zstd`), at `RAW_XML_MAX_BYTES`; over it the result is "" (no video metadata). This is not a
+    limit on the message path as a whole: the /around route the tools use renders the same row with its
+    own decoder.
+    """
+
+    text = str(value or "")
+    if "<" in text:
+        return text
+    data, status = _hex_column_bytes(text)  # the raw route writes binary columns as `0x<hex>`
+    if status != "ok" or not data:
+        return ""
+    if data.startswith(_ZSTD_MAGIC):
+        data = _bounded_zstd(data)
+    if len(data) > RAW_XML_MAX_BYTES:
+        return ""  # no metadata rather than a large read; the caller treats it as unknown
+    return data.decode("utf-8", errors="replace")
+
+
+def _hex_column_bytes(text: str) -> tuple[Optional[bytes], str]:
+    """(bytes, "ok"|"too_large"|"invalid") of a binary column as /raw serializes it (`0x<hex>`, or bare hex).
+
+    The size is checked before any copy or conversion (at most 2 * RAW_XML_MAX_BYTES hex digits), and the
+    characters by a linear test, not a regex (a backtracking `(?:..)*` pattern reserves memory per digit pair).
+    """
+
+    start = 2 if text.startswith("0x") else 0
+    digits = len(text) - start
+    if digits > 2 * RAW_XML_MAX_BYTES:
+        return None, "too_large"
+    if digits % 2 or not text.isascii() or not text.isalnum():
+        return None, "invalid"
+    try:
+        return bytes.fromhex(text[start:] if start else text), "ok"
+    except ValueError:
+        return None, "invalid"
+
+
+def _bounded_zstd(data: bytes) -> bytes:
+    """Decompress a zstd frame by streaming, stopping at `RAW_XML_MAX_BYTES`; b"" when over it or invalid."""
+
+    out, status = _bounded_zstd_status(data)
+    return out if status == "ok" else b""
+
+
+def _bounded_zstd_status(data: bytes) -> tuple[bytes, str]:
+    """(bytes, "ok"|"too_large"|"invalid"): a zstd frame decompressed by streaming, up to `RAW_XML_MAX_BYTES`.
+
+    `ZstdDecompressor().decompress()` allocates the content size the frame header
+    declares (ignoring `max_output_size`), so a row can make it reserve any amount.
+    The stream reader fills small buffers instead, and the window is capped.
+    """
+
+    try:
+        import zstandard
+
+        reader = zstandard.ZstdDecompressor(max_window_size=_ZSTD_MAX_WINDOW).stream_reader(io.BytesIO(data))
+        chunks: list[bytes] = []
+        total = 0
+        with reader:
+            while True:
+                chunk = reader.read(65536)
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > RAW_XML_MAX_BYTES:
+                    return b"", "too_large"
+                chunks.append(chunk)
+        return b"".join(chunks), "ok"
+    except Exception:
+        return b"", "invalid"
+
+
+RECORD_UNCONFIRMED = "The forwarded items' pictures and files cannot be confirmed:"
+DISPLAY_MISMATCH = "the record the app displays and the stored record cannot be confirmed to be the same."
+# Fields compared between the displayed record and the stored one, item by item (with the item count).
+# Compared between the stored record and what the chat window lists, item by item (with the item count):
+# for every item its type and the text the window shows for it (sender, time, name, description); for items
+# that can be opened also their format, size, length and checksums. (A nested history's format and size are
+# a nested item's in the window's data and not shown; they are not compared, and what is returned is the
+# window's value.)
+_COMPARED_FIELDS = ("dataType", "kind", "sender", "time", "title", "desc")
+_COMPARED_OPENABLE = ("format", "size", "duration", "fullmd5", "thumbfullmd5", "md5")
+_OPENABLE_KINDS = {"image", "video", "sticker", "file"}
+MAX_FORWARDED_ITEMS = 200  # items read from a forwarded history; only these can be listed and opened
+
+
+async def stored_forwarded_items(context: ToolContext, username: str, message_id: str, account: Optional[str],
+                                 displayed_record: str) -> tuple[int, list[dict[str, str]], list[dict[str, str]]]:
+    """Items of a forwarded chat history read from the stored message row itself (binding path).
+
+    Which file or picture an item is, and the checksum it must match, come only from the strict parse of the
+    stored row (`render.record_from_message`, `render.parse_record_document`):
+    1. Each of the row's two columns (`compress_content`, `message_content`) is size-checked as /raw serialized
+       it, then decoded with bounds only (`_column_state`: streamed zstd and strict UTF-8, at most
+       `RAW_XML_MAX_BYTES`) and parsed strictly. A column over a bound refuses the row (which copy the app
+       shows cannot be told within the bounds). Two records with different items refuse it; none refuses it.
+    2. The record the app displays for this message (`displayed_record`, the `recordItem` the /around route
+       rendered) is projected the way the chat window lists it (`render.project_displayed_record`) and must
+       match the stored record (`_same_record`): the same number of items, and for each of the first
+       MAX_FORWARDED_ITEMS every value the tools return (`_COMPARED_FIELDS`), plus the checksums of items
+       that can be opened. Otherwise refused.
+    Returns (item count, stored items, listed items): the stored items choose files and checksums; the listed
+    items are what is shown (equal in every compared value). ToolError when refused.
+    """
+
+    if not _RAW_MESSAGE_ID_RE.match(str(message_id or "")):
+        raise ToolError(f"{RECORD_UNCONFIRMED} the stored message cannot be located.")
+    check_message_in_chat(username, message_id)
+    try:
+        data = await context.api.get("/api/chat/messages/raw", {"account": account, "username": username, "message_id": message_id})
+    except InternalApiError as exc:
+        raise ToolError(f"{RECORD_UNCONFIRMED} the stored message cannot be read.") from exc
+    row = dict(data.get("row") or {})
+    states = [_column_state(row.get(column)) for column in ("compress_content", "message_content")]
+    if any(state == "too_large" for state, _detail in states):
+        raise ToolError(f"{RECORD_UNCONFIRMED} the stored message is too large to tell which copy the app shows.")
+    records = [detail for state, detail in states if state == "record"]
+    if not records:
+        reasons = [str(detail) for state, detail in states if state == "not_a_record"]
+        raise ToolError(f"{RECORD_UNCONFIRMED} {reasons[-1] if reasons else 'the stored message cannot be read.'}")
+    if len(records) == 2 and records[0] != records[1]:
+        raise ToolError(f"{RECORD_UNCONFIRMED} the message is stored twice with different contents.")
+    count, items = records[0]
+    try:
+        shown_count, shown = project_displayed_record(str(displayed_record or ""), MAX_FORWARDED_ITEMS)
+    except RecordError as exc:
+        raise ToolError(f"{RECORD_UNCONFIRMED} {DISPLAY_MISMATCH} ({exc})") from exc
+    if not _same_record(count, items, shown_count, shown):
+        raise ToolError(f"{RECORD_UNCONFIRMED} {DISPLAY_MISMATCH}")
+    return count, items, shown
+
+
+def _same_record(count: int, items: list[dict[str, str]], shown_count: int, shown: list[dict[str, str]]) -> bool:
+    """Same number of items, and the first MAX_FORWARDED_ITEMS equal in every compared value."""
+
+    if count != shown_count or len(items) != len(shown):
+        return False
+    for a, b in zip(items, shown):
+        if any(a.get(f, "") != b.get(f, "") for f in _COMPARED_FIELDS):
+            return False
+        if a.get("kind") in _OPENABLE_KINDS and any(a.get(f, "") != b.get(f, "") for f in _COMPARED_OPENABLE):
+            return False
+    return True
+
+
+def _column_state(value: Any) -> tuple[str, Any]:
+    """("empty"|"too_large"|"not_a_record"|"record", items or reason) for one stored column.
+
+    The serialized value is size-checked before any conversion: `0x<hex>` (bytes) at most
+    2 * RAW_XML_MAX_BYTES hex digits, text at most RAW_XML_MAX_BYTES characters. A zstd frame is decompressed
+    by streaming up to RAW_XML_MAX_BYTES (`_bounded_zstd_status`); the result must be strict UTF-8.
+    """
+
+    if value is None or value == "":
+        return "empty", None
+    text = str(value)
+    if text.startswith("0x"):
+        hex_data, status = _hex_column_bytes(text)  # size-checked before any copy or conversion
+        if status == "too_large":
+            return "too_large", None
+        if hex_data is None:
+            return "not_a_record", "the stored message cannot be read."
+        data = hex_data
+    else:
+        if len(text) > RAW_XML_MAX_BYTES:
+            return "too_large", None
+        data = text.encode("utf-8")
+    if not data:
+        return "empty", None
+    if data.startswith(_ZSTD_MAGIC):
+        data, status = _bounded_zstd_status(data)
+        if status == "too_large":
+            return "too_large", None
+        if status != "ok":
+            return "not_a_record", "the stored message cannot be read."
+    if len(data) > RAW_XML_MAX_BYTES:
+        return "too_large", None
+    try:
+        xml = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return "not_a_record", "the stored message is not UTF-8 text."
+    try:
+        return "record", parse_record_document(record_from_message(xml), MAX_FORWARDED_ITEMS)
+    except RecordError as exc:
+        return "not_a_record", str(exc)
+
+
+async def video_meta(context: ToolContext, username: str, message_id: str, account: Optional[str]) -> dict[str, int]:
+    """Duration (seconds) and size (bytes) WeChat stored for a video message; {} when unknown.
+
+    `message_id` must be the id the backend returned for that message (the raw
+    route opens the database the id names).
+    """
+
+    if not _RAW_MESSAGE_ID_RE.match(str(message_id or "")):
+        return {}
+    check_message_in_chat(username, message_id)
+    try:
+        data = await context.api.get("/api/chat/messages/raw", {"account": account, "username": username, "message_id": message_id})
+    except InternalApiError:
+        return {}
+    row = dict(data.get("row") or {})
+    xml = _raw_xml(row.get("message_content")) or _raw_xml(row.get("compress_content"))
+    meta: dict[str, int] = {}
+    for key, attr in (("seconds", "playlength"), ("bytes", "length")):
+        match = re.search(rf'\b{attr}\s*=\s*"(\d+)"', xml)
+        if match and int(match.group(1)) > 0:
+            meta[key] = int(match.group(1))
+    return meta
+
+
+def describe_video(meta: dict[str, Any]) -> str:
+    seconds = _int(meta.get("seconds"))
+    parts = []
+    if seconds:
+        parts.append(f"{seconds // 60}:{seconds % 60:02d} long")
+    size = human_size(meta.get("bytes"))
+    if size:
+        parts.append(size)
+    return ", ".join(parts)

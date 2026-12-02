@@ -1107,6 +1107,9 @@ def _parse_timeline_xml(xml_text: str, fallback_username: str) -> dict[str, Any]
             live_photo = _parse_live_photo(m.find("LivePhoto/liveMedia"), _clean_url)
             if live_photo:
                 item["livePhoto"] = live_photo
+            video_duration = str(m.findtext("videoDuration") or "").strip()  # fork: video length for agent tools
+            if video_duration:
+                item["videoDuration"] = video_duration
             media.append(item)
     except Exception:
         pass
@@ -2443,6 +2446,17 @@ def sync_sns_realtime_timeline_latest(
     }, prepared=prepared_count, changed=changed_count, unchanged=unchanged_count, highwater_advanced=highwater_advanced)
 
 
+def _fork_post_tids(post_id: Optional[str]) -> list[int]:
+    """`tid` values (as stored, signed, and unsigned when it fits) for a post id; 400 for a malformed id."""
+    text = str(post_id or "").strip()
+    if not text:
+        return []
+    if not re.fullmatch(r"[0-9]{1,20}", text) or int(text) > 0xFFFFFFFFFFFFFFFF:  # ASCII digits only
+        raise HTTPException(status_code=400, detail="Invalid post_id.")
+    value = int(text)
+    return sorted({_to_signed_i64(value)} | ({value} if value < 0x8000000000000000 else set()))
+
+
 @router.get("/api/sns/timeline", summary="获取朋友圈时间线")
 def list_sns_timeline(
     account: Optional[str] = None,
@@ -2451,6 +2465,7 @@ def list_sns_timeline(
     usernames: Optional[str] = None,
     keyword: Optional[str] = None,
     source: str = "auto",
+    post_id: Optional[str] = None,  # fork: one post by id, read from the decrypted sns.db (agent tools)
 ):
     if limit <= 0:
         raise HTTPException(status_code=400, detail="Invalid limit.")
@@ -2466,6 +2481,9 @@ def list_sns_timeline(
     if requested_source not in {"auto", "realtime", "decrypted"}:
         raise HTTPException(status_code=400, detail="Invalid source. Use auto, realtime, or decrypted.")
     if requested_source == "auto" and account_prefers_decrypted_snapshot(account_dir):
+        requested_source = "decrypted"
+    post_tids = _fork_post_tids(post_id)
+    if post_tids:
         requested_source = "decrypted"
 
     users = _parse_csv_list(usernames)
@@ -2504,6 +2522,10 @@ def list_sns_timeline(
         if kw:
             filters.append("content LIKE ?")
             params.append(f"%{kw}%")
+
+        if post_tids:
+            filters.append(f"tid IN ({','.join(['?'] * len(post_tids))})")
+            params.extend(post_tids)
 
         where_sql = f"WHERE {' AND '.join(filters)}" if filters else ""
 

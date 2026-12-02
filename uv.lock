@@ -1957,6 +1957,15 @@ wheels = [
 ]
 
 [[package]]
+name = "pypdf"
+version = "7.2.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/89/7b/5dff016bef001c3556c5fdd7645ec80251b78bb496b049d2ab9ec497b087/pypdf-7.2.0.tar.gz", hash = "sha256:b2c637b6f0be3def1f762fd8be20118736bafdffc75badab80db003d7a9ed110", size = 7253070, upload-time = "2026-11-26T15:38:53.825Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/9d/b5/36b52010264f40f35fcd469f62586c0d88753c16682f2e156c42347f884b/pypdf-7.2.0-py3-none-any.whl", hash = "sha256:5edb9b033dd55cecead9303370e6854c1a3b979669bde1c46024cde0228405b1", size = 428449, upload-time = "2026-11-26T15:38:52.262Z" },
+]
+
+[[package]]
 name = "pypinyin"
 version = "0.55.0"
 source = { registry = "https://pypi.org/simple" }
@@ -3343,6 +3352,7 @@ dependencies = [
     { name = "psutil" },
     { name = "pycryptodome" },
     { name = "pymem", marker = "sys_platform == 'win32' or (extra == 'extra-19-wechat-decrypt-tool-semantic-search-gpu' and extra == 'extra-19-wechat-decrypt-tool-voice-transcription-gpu')" },
+    { name = "pypdf" },
     { name = "pypinyin" },
     { name = "python-multipart" },
     { name = "pywin32", marker = "sys_platform == 'win32' or (extra == 'extra-19-wechat-decrypt-tool-semantic-search-gpu' and extra == 'extra-19-wechat-decrypt-tool-voice-transcription-gpu')" },
@@ -3408,6 +3418,7 @@ requires-dist = [
     { name = "pycryptodome", specifier = ">=3.23.0" },
     { name = "pyinstaller", marker = "extra == 'build'", specifier = ">=6.0.0" },
     { name = "pymem", marker = "sys_platform == 'win32'", specifier = ">=1.14.0" },
+    { name = "pypdf", specifier = ">=7.2.0" },
     { name = "pypinyin", specifier = ">=0.53.0" },
     { name = "python-multipart", specifier = ">=0.0.6" },
     { name = "pywin32", marker = "sys_platform == 'win32'", specifier = ">=310" },

@@ -157,3 +157,21 @@ describe('api client', () => {
     await expect(api.status()).rejects.toThrow('还没有配置 AI 服务商')
   })
 })
+
+describe('file text opt-in', () => {
+  it('sends a boolean to the local settings route', async () => {
+    const seen = []
+    const fakeFetch = async (url, init) => {
+      seen.push([url, init?.method, init?.body])
+      return new Response(JSON.stringify({ settings: { share_file_text: JSON.parse(init.body).enabled } }), { status: 200 })
+    }
+    const api = createAiApi('http://127.0.0.1:1/api/', fakeFetch)
+    const on = await api.setShareFileText(true)
+    const off = await api.setShareFileText(0)
+    expect(seen.map(([url, method]) => [url.replace('http://127.0.0.1:1/api', ''), method])).toEqual([
+      ['/ai/settings/share-file-text', 'PUT'],
+      ['/ai/settings/share-file-text', 'PUT']
+    ])
+    expect([on.settings.share_file_text, off.settings.share_file_text]).toEqual([true, false])
+  })
+})

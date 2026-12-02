@@ -11,6 +11,7 @@ that opens the chat at that message.
 
 from __future__ import annotations
 
+import contextvars
 import re
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
@@ -55,6 +56,29 @@ class ToolContext:
     account: Optional[str] = None
     # "mcp" | "assistant" | "task" — for logging and per-caller limits.
     caller: str = "mcp"
+    # Reads a picture from files on this computer: `local_media.read_local_picture` unless a test injects one.
+    pictures: Optional[Callable[..., tuple[bytes, str]]] = None
+
+    def read_picture(self, account: Optional[str], **kwargs: Any) -> tuple[bytes, str]:
+        if self.pictures is not None:
+            return self.pictures(account, **kwargs)
+        from .local_media import read_local_picture
+
+        return read_local_picture(account, **kwargs)
+
+
+# Whether the current call may use account-wide lookups by a checksum the sender supplied (forwarded
+# attachments: hardlink table, the app's cache, name search, msg/file by md5). Such a checksum proves the
+# bytes are the same, not that this chat received them. MCP calls carry the owner's account-wide access;
+# the assistant sets this per call from its question scope (ai/agent.py `_run_tool`): True only for an
+# unrestricted question. Anything else (unset, restricted) gets in-chat lookups only.
+ACCOUNT_WIDE_LOOKUPS: contextvars.ContextVar[Optional[bool]] = contextvars.ContextVar("wda_account_wide_lookups", default=None)
+
+
+def account_wide_lookups(context: ToolContext) -> bool:
+    if context.caller == "mcp":
+        return True
+    return ACCOUNT_WIDE_LOOKUPS.get() is True
 
 
 ToolHandler = Callable[[ToolContext, dict[str, Any]], Awaitable[ToolResult]]
@@ -70,6 +94,8 @@ class ToolSpec:
     # False for tools that change state (start an export, trigger a sync, send).
     read_only: bool = True
     category: str = "chat"
+    # True for tools that may contact a server outside this computer (MCP `openWorldHint`).
+    open_world: bool = False
 
 
 _REGISTRY: dict[str, ToolSpec] = {}
@@ -90,6 +116,7 @@ def tool(
     input_schema: dict[str, Any],
     read_only: bool = True,
     category: str = "chat",
+    open_world: bool = False,
 ) -> Callable[[ToolHandler], ToolHandler]:
     def decorator(handler: ToolHandler) -> ToolHandler:
         register(
@@ -101,6 +128,7 @@ def tool(
                 handler=handler,
                 read_only=read_only,
                 category=category,
+                open_world=open_world,
             )
         )
         return handler
@@ -139,8 +167,24 @@ def _check_arguments(spec: ToolSpec, arguments: dict[str, Any]) -> None:
         )
 
 
+# Absolute local paths (`/Users/...`, `/private/...`, `~/...`) in error text, including following space-separated
+# pieces that still contain `/` (an unquoted path with spaces); API routes (`/api/...`, `/mcp`) and URLs
+# (`https://host/...`) are left alone.
+_LOCAL_PATH_RE = re.compile(
+    r"(?<![\w.:/~-])(?:~|/(?!api/|mcp\b))[^\s'\"<>|,;()\[\]]*/[^\s'\"<>|,;()\[\]]*(?:\s+[^\s'\"<>|,;()\[\]]*/[^\s'\"<>|,;()\[\]]*)*"
+)
+_QUOTED_PATH_RE = re.compile(r"""(['"])(?:~|/(?!api/|mcp\b))[^'"\n]*\1""")
+
+
+def redact_paths(text: str) -> str:
+    """Error text without local file-system paths (they name the user, the account and folder layout)."""
+
+    text = _QUOTED_PATH_RE.sub("<path>", str(text or ""))
+    return _LOCAL_PATH_RE.sub("<path>", text)
+
+
 async def call_tool(name: str, arguments: Optional[dict[str, Any]], context: ToolContext) -> ToolResult:
-    """Run a tool. Never raises: failures come back as `is_error` results."""
+    """Run a tool. Never raises: failures come back as `is_error` results, with local paths removed."""
 
     spec = get_tool(name)
     if spec is None:
@@ -150,9 +194,13 @@ async def call_tool(name: str, arguments: Optional[dict[str, Any]], context: Too
         _check_arguments(spec, args)
         return await spec.handler(context, args)
     except ToolError as exc:
-        return ToolResult(text=str(exc), is_error=True)
+        return ToolResult(text=redact_paths(str(exc)), is_error=True)
     except InternalApiError as exc:
-        return ToolResult(text=str(exc), is_error=True)
+        return ToolResult(text=redact_paths(str(exc)), is_error=True)
+    except OSError as exc:
+        logger.exception("[agent-api] tool failed name=%s caller=%s", name, context.caller)
+        # OSError messages carry the file name; report only the kind of failure.
+        return ToolResult(text=f"Tool {name} failed: {type(exc).__name__} ({exc.strerror or 'file error'})", is_error=True)
     except Exception as exc:
         logger.exception("[agent-api] tool failed name=%s caller=%s", name, context.caller)
-        return ToolResult(text=f"Tool {name} failed: {type(exc).__name__}: {exc}", is_error=True)
+        return ToolResult(text=redact_paths(f"Tool {name} failed: {type(exc).__name__}: {exc}"), is_error=True)

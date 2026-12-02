@@ -16,11 +16,11 @@ from wechat_decrypt_tool import access_control as ac
 from wechat_decrypt_tool.agent_api import mcp_server
 from wechat_decrypt_tool.agent_api.registry import ToolContext, list_tools
 
-from tests.test_agent_tools import GROUP, FakeApi
+from tests.test_agent_tools import GROUP, FakeApi, fake_pictures
 
 
 def _server(api: FakeApi):
-    return mcp_server.build_server(lambda: ToolContext(api=api, caller="mcp"))
+    return mcp_server.build_server(lambda: ToolContext(api=api, caller="mcp", pictures=fake_pictures(api)))
 
 
 def test_inprocess_tools_resources_prompts():

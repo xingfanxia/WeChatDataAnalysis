@@ -103,12 +103,13 @@ tools/fork/build-desktop.sh --app-only    # 只重打应用，复用 desktop/res
 - 想用别的数据目录：从终端启动 `WDA_FORK_DATA_DIR=<目录> "/Applications/WeChatDataAnalysis Fork.app/Contents/MacOS/WeChatDataAnalysis Fork"`。
 - 打包版实测（2026-12-02，在数据目录的 APFS 副本上无界面直接运行 `Contents/Resources/backend/wechat-backend`，同步和语义索引自动更新关闭）：
   - 启动、后端就绪、界面加载。
-  - MCP：`initialize`、`tools/list`（35 个工具），概览、会话列表、消息搜索、读单条消息、找联系人、读语音转写各调一次均正常。
+  - MCP：`initialize`、`tools/list`（当时 35 个工具），概览、会话列表、消息搜索、读单条消息、找联系人、读语音转写各调一次均正常。
   - 语音转写：通过接口下载 Zipformer（约 29 MB）、选中、`POST /api/chat/media/voice/transcription` 转写成功（CPU，约 1 秒）。打包时装上了 `sherpa-onnx-core`，PyInstaller 不再有 sherpa-onnx 子模块收集警告，只剩可选的 `sentencepiece`（Zipformer 用不到）。
   - Apple GPU 语音模型：打包版不含 `voice-transcription-apple`，模型列表里标为不可用，选它返回 400 并提示「打包版应用不含 Apple GPU 运行组件，请选择 CPU 模型」，不崩溃；它只在后台服务（源码运行）里可用。
   - 语义搜索：打包版没有 PyTorch，自动选 CPU 模型（a8m）。用 GPU 模型建的索引不能查：状态接口报 `modelMatches: false` 和原因，`wechat_semantic_search` 返回「索引由另一个模型建立，请重建」的说明，`/query` 返回 409 `index_model_mismatch`。在打包版里用语义搜索要先重建索引（CPU 上约 1 小时，见 [semantic-search.md](semantic-search.md)）。
   - AI 助手：用本机的 OpenAI 兼容假服务跑了一轮，工具调用、流式事件和出处都正常。
   - 应用窗口（同日，按当时的代码重新打包）：用空数据目录在后台启动打包好的应用（`open -g -n <应用> --env WDA_FORK_HIDDEN_WINDOW=1 --env WECHAT_TOOL_PORT=10461 --env WDA_FORK_DATA_DIR=<空目录> --args --remote-debugging-port=9339`），经 DevTools 协议确认：应用自己启动了后端，窗口加载了 `http://127.0.0.1:10461/`（页面加载完成、preload 桥存在、从窗口内请求 `/api/health` 返回 200），退出应用后它的后端一起退出。`WDA_FORK_HIDDEN_WINDOW=1` 是为这种检查加的开关：窗口照常创建和加载，但不显示、不抢焦点。用同一条调试连接截了窗口的渲染图（1200×800，空数据目录的首页）：标题、「开始检测」按钮和三个入口卡片排版正常。窗口没有真的显示到屏幕上，所以标题栏、红绿灯按钮和托盘图标没有看。
+  - 读文件的解析子进程（2026-12-03，按当时的代码在独立虚拟环境里重新打包后端，PyInstaller 6.18.0，合成数据，端口 10455，无界面）：经 `/mcp` 调 `wechat_read_file`，合成的 docx、xlsx、PDF 都读出了文字。读的时候从外面抓到 3 个解析子进程：都是同一个打包可执行文件加 `--wda-file-text-worker`，父进程是后端；环境变量只有 `PATH`、`LANG`、`LC_ALL` 和 PyInstaller 的三个启动变量；`sandbox_check` 显示它们在沙箱里，联网（出、入）、新建文件、fork 都被拒绝（后端主进程不在沙箱里，作对照）。临时目录里的单文件解压目录数前后不变，结束后没有残留子进程。不传那三个变量时（874e204 的做法），子进程会先尝试解压到临时目录，被沙箱拦下，直接失败。子进程的启动方式和限制见 [agent-access.md](agent-access.md)。
   - 没有实测：真实服务商（Claude、OpenAI 等）在打包版里的对话；在打包版里重建语义索引；打包版自己做同步（这次关掉了）。
 
 ### 开发模式

@@ -18,6 +18,13 @@ from pathlib import Path
 if __name__ == "__main__":
     multiprocessing.freeze_support()
 
+# Fork: the packaged backend doubles as the agent tools' document-text worker
+# (agent_api/file_text.py runs `<this executable> --wda-file-text-worker`).
+if __name__ == "__main__" and "--wda-file-text-worker" in sys.argv[1:]:
+    from wechat_decrypt_tool.agent_api.file_text import worker_main
+
+    raise SystemExit(worker_main())
+
 import uvicorn
 
 from wechat_decrypt_tool.desktop_parent_watchdog import (

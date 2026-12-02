@@ -22,6 +22,7 @@ from mcp.server.lowlevel import Server
 from .. import __version__
 from ..logging_config import get_logger
 from .registry import ToolContext, ToolResult, call_tool, get_tool, list_tools
+from .render import scrub_structured
 
 logger = get_logger(__name__)
 
@@ -38,7 +39,8 @@ INSTRUCTIONS = (
     "Read-only access to the owner's WeChat archive (chats, contacts, groups, Moments, favorites, payments). "
     "Resolve a person or group by name with wechat_find_contacts (or pass the name directly to chat tools), "
     "search with wechat_search_messages before paging through history, read ranges with wechat_get_messages, "
-    "and cite messages with the [[msg:...]] tags the tools return. Times are local to the owner's computer. "
+    "and cite messages with the [[msg:...]] tags the tools return. Look at pictures with wechat_get_image / "
+    "wechat_get_moment_image and read sent files with wechat_read_file. Times are local to the owner's computer. "
     f"Full guide: resource {GUIDE_URI} or prompt {GUIDE_PROMPT}."
 )
 
@@ -58,7 +60,7 @@ def _annotations(spec: Any) -> types.ToolAnnotations:
         read_only_hint=bool(spec.read_only),
         destructive_hint=False,
         idempotent_hint=bool(spec.read_only),
-        open_world_hint=False,
+        open_world_hint=bool(getattr(spec, "open_world", False)),
     )
 
 
@@ -83,8 +85,10 @@ def to_call_result(result: ToolResult) -> types.CallToolResult:
         )
     structured = None
     if result.structured is not None and os.environ.get(ENV_STRUCTURED, "").strip() in {"1", "true", "yes"}:
-        encoded = json.dumps(result.structured, ensure_ascii=False, default=str)
-        structured = result.structured if len(encoded.encode("utf-8")) <= MAX_STRUCTURED_BYTES else {"truncated": True}
+        # Every tool's structured output, scrubbed again at any depth: no raw XML or presentation-only fields.
+        clean = scrub_structured(result.structured)
+        encoded = json.dumps(clean, ensure_ascii=False, default=str)
+        structured = clean if len(encoded.encode("utf-8")) <= MAX_STRUCTURED_BYTES else {"truncated": True}
     return types.CallToolResult(content=content, structured_content=structured, is_error=bool(result.is_error))
 
 

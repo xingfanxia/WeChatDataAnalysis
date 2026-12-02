@@ -113,7 +113,7 @@ MCP 和 AI 助手的工具通过这些读接口拿数据，看到的就是覆盖
 
 错误是 `{"detail": {"code", "message"}}`：`financial_record`、`message_not_found`、`not_editable`、`empty_content`、`already_hidden`、`not_hidden`、`op_not_found`、`already_undone`、`local_edits_ui_only` 等。
 
-访问规则和其他 `/api` 一样（[agent-access.md](agent-access.md)）：只给本机界面，MCP 令牌不能用，带转发头的请求一律拒绝。另外，修改类接口拒绝进程内的工具调用（`local_edits_ui_only`），所以 MCP 和 AI 助手的任何工具都不能新建、修改或撤销本地修改；工具注册表里也没有这样的工具。2026-12-02 对运行中的开发后端实测：带令牌加 `X-Forwarded-For`、带令牌加外部 Host、`Forwarded`、`X-Forwarded-Host`、跨站 Origin 的修改请求都是 403；`/mcp` 的工具列表 35 个工具，没有本地修改相关的。
+访问规则和其他 `/api` 一样（[agent-access.md](agent-access.md)）：只给本机界面，MCP 令牌不能用，带转发头的请求一律拒绝。另外，修改类接口拒绝进程内的工具调用（`local_edits_ui_only`），所以 MCP 和 AI 助手的任何工具都不能新建、修改或撤销本地修改；工具注册表里也没有这样的工具。2026-12-02 对运行中的开发后端实测：带令牌加 `X-Forwarded-For`、带令牌加外部 Host、`Forwarded`、`X-Forwarded-Host`、跨站 Origin 的修改请求都是 403；`/mcp` 的工具列表（当时 35 个工具）里没有本地修改相关的。
 
 ### 已知限制
 

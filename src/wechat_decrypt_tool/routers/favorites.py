@@ -820,7 +820,9 @@ def list_favorites(
     source: str = Query("realtime", pattern="^(realtime|decrypted)$"),
     limit: int = Query(80, ge=1, le=_MAX_LIMIT),
     offset: int = Query(0, ge=0),
+    local_id: int = Query(0, ge=0),  # fork: one favorite by id, a single-row query (agent tools)
 ):
+    local_id = local_id if isinstance(local_id, int) else 0  # direct (non-HTTP) callers get the Query default
     ctx = resolve_chat_account_context(account)
     with _open_db_source(
         ctx,
@@ -839,7 +841,8 @@ def list_favorites(
                 "CAST(content AS BLOB) AS content, CAST(source_id AS BLOB) AS source_id, "
                 "sync_status, upload_status, CAST(fromusr AS BLOB) AS fromusr, "
                 "CAST(realchatname AS BLOB) AS realchatname "
-                "FROM fav_db_item ORDER BY update_time DESC, local_id DESC"
+                + ("FROM fav_db_item WHERE local_id = ?" if local_id else "FROM fav_db_item ORDER BY update_time DESC, local_id DESC"),
+                (local_id,) if local_id else (),
             ).fetchall()
         except Exception as exc:
             raise HTTPException(

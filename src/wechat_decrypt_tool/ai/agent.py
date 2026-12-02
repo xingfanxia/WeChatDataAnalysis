@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional, Protocol
 
 from ..agent_api.internal_api import InternalApi
-from ..agent_api.registry import ToolContext, ToolResult, ToolSpec, call_tool, list_tools
+from ..agent_api.registry import ACCOUNT_WIDE_LOOKUPS, ToolContext, ToolResult, ToolSpec, call_tool, list_tools
 from ..logging_config import get_logger
 from .citations import Ref, RefLedger, validate_answer
 from .llm import LLMCancelled, LLMClient, LLMError, ToolCall, ToolDef, ToolResultMessage
@@ -44,16 +44,33 @@ class ToolRunner(Protocol):
     async def call(self, name: str, arguments: dict[str, Any]) -> ToolResult: ...
 
 
-class RegistryTools:
-    """The real tool set: whatever is registered in `agent_api` at call time."""
+# Tools that return the text of a file's body. The assistant gets them only when the owner allowed sending
+# file text to the provider (AI settings, off by default); MCP clients are the owner's own choice.
+FILE_TEXT_TOOLS = frozenset({"wechat_read_file", "wechat_get_favorite_attachment"})
 
-    def __init__(self, *, account: Optional[str], caller: str = "assistant", api: Optional[InternalApi] = None):
+
+def assistant_tools(share_file_text: Optional[bool] = None) -> list[ToolSpec]:
+    if share_file_text is None:
+        from .settings import SETTINGS
+
+        share_file_text = SETTINGS.share_file_text()
+    return [spec for spec in list_tools() if share_file_text or spec.name not in FILE_TEXT_TOOLS]
+
+
+class RegistryTools:
+    """The real tool set: whatever is registered in `agent_api` at call time, minus file text unless allowed."""
+
+    def __init__(self, *, account: Optional[str], caller: str = "assistant", api: Optional[InternalApi] = None,
+                 share_file_text: Optional[bool] = None):
         self.context = ToolContext(api=api or InternalApi(), account=account or None, caller=caller)
+        self.share_file_text = share_file_text
 
     def list(self) -> list[ToolSpec]:
-        return list_tools()
+        return assistant_tools(self.share_file_text)
 
     async def call(self, name: str, arguments: dict[str, Any]) -> ToolResult:
+        if name not in {spec.name for spec in self.list()}:
+            return ToolResult(text=f"Tool {name} is not available to the assistant.", is_error=True)
         return await call_tool(name, arguments, self.context)
 
 
@@ -191,7 +208,12 @@ async def _run_tool(
         record["error"] = "超出提问范围"
         return ToolResultMessage(call.id, call.name, str(exc), True), record, ""
     started = time.monotonic()
-    result = await tools.call(call.name, arguments)
+    # A restricted question may not reach files elsewhere in the account by a sender-supplied checksum.
+    token = ACCOUNT_WIDE_LOOKUPS.set(not scope.restricted)
+    try:
+        result = await tools.call(call.name, arguments)
+    finally:
+        ACCOUNT_WIDE_LOOKUPS.reset(token)
     record["ms"] = int((time.monotonic() - started) * 1000)
     text, removed = filter_result_text(result.text or "", scope)
     if removed:

@@ -34,6 +34,7 @@ dependencies = [
     "onnxruntime==1.23.2; sys_platform == 'darwin'",
     "tokenizers==0.23.1",
     "mcp>=2.3.0",
+    "pypdf>=7.2.0",
 ]
 
 [project.optional-dependencies]
