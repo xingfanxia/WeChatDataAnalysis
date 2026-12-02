@@ -7,7 +7,8 @@ Every hop of every request:
 - the connection goes to the address that was validated (pinned), with the
   original `Host` header and, for HTTPS, SNI and certificate verification
   against the original host name, so a second DNS answer cannot redirect it;
-- redirects are followed by hand and each target is checked the same way.
+- redirects are followed by hand and each target is checked the same way;
+  an https request is never redirected down to http.
 
 Bodies are size-capped, in memory or, with `sink`, streamed to a file.
 `raster_image()` accepts only bytes that decode as a raster image and reports
@@ -123,6 +124,9 @@ def split_public_url(url: str) -> tuple[str, str, int, str]:
     host = (parts.hostname or "").strip().lower()
     if not host or host == "localhost" or host.endswith(".localhost") or host.endswith("."):
         raise UnsafeDestination("missing or local host name")
+    if any(ord(ch) < 0x21 or ord(ch) == 0x7F for ch in host):
+        # getaddrinfo stops at a NUL, so "1.2.3.4\x00.allowed.example" would resolve as 1.2.3.4.
+        raise UnsafeDestination("malformed host name")
     port = port or (443 if scheme == "https" else 80)
     target = parts.path or "/"
     if parts.query:
@@ -171,6 +175,8 @@ def fetch_public(
                     if response.status_code == 303:
                         method = "GET"
                     current = urljoin(current, location.strip())
+                    if scheme == "https" and urlsplit(current).scheme.lower() == "http":
+                        raise UnsafeDestination("redirect from https to http is not followed")
                     continue
                 declared = response.headers.get("content-length")
                 if declared and declared.isdigit() and int(declared) > max_bytes:

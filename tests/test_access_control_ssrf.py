@@ -98,6 +98,24 @@ def test_every_redirect_hop_is_rechecked(monkeypatch):
     assert len(seen) == 1  # the internal hop was never connected to
 
 
+def test_https_is_never_redirected_down_to_http(monkeypatch):
+    _dns(monkeypatch, {"public.example": PUBLIC})
+    seen = _mock_http(monkeypatch, lambda request: httpx.Response(302, headers={"location": "http://public.example/next"}))
+    with pytest.raises(safe_fetch.UnsafeDestination):
+        safe_fetch.fetch_public("https://public.example/")
+    assert len(seen) == 1  # the plain-http hop was never connected to
+
+
+def test_host_name_with_a_control_character_is_refused(monkeypatch):
+    # getaddrinfo would stop at the NUL and resolve the attacker's address, while the
+    # whole string still ends with an allowed suffix.
+    _dns(monkeypatch, {"1.2.3.4": "1.2.3.4"})
+    seen = _mock_http(monkeypatch, lambda request: httpx.Response(200, content=b"ok"))
+    with pytest.raises(safe_fetch.UnsafeDestination):
+        safe_fetch.fetch_public("http://1.2.3.4\x00.qpic.cn/x", host_allowed=lambda h: h.endswith(".qpic.cn"))
+    assert seen == []
+
+
 def test_host_allowlist_applies_to_every_hop(monkeypatch):
     _dns(monkeypatch, {"mmbiz.qpic.cn": PUBLIC, "other.example": PUBLIC})
     _mock_http(monkeypatch, lambda request: httpx.Response(302, headers={"location": "https://other.example/x.png"}))
