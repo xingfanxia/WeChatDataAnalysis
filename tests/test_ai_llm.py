@@ -186,3 +186,17 @@ def test_invalid_tool_json_is_flagged_not_run():
                                 transport=httpx.MockTransport(lambda r: httpx.Response(200, content=body.encode())))
     turn = collect(client, system="s", messages=[{"role": "user", "text": "q"}], tools=[TOOL], allow_tools=True)[-1].turn
     assert turn.tool_calls[0].parse_error
+
+
+def test_model_without_tool_support_gets_a_clear_error():
+    # Real reply from api.openai.com for a newer model on /chat/completions (2026-12-02).
+    message = ("Function tools with reasoning_effort are not supported for gpt-6.2-sol in /v1/chat/completions. "
+               "To use function tools, use /v1/responses or set reasoning_effort to 'none'.")
+    client = OpenAICompatClient(base_url="https://api.openai.com/v1", api_key="sk-o", model="gpt-6.2-sol",
+                                transport=httpx.MockTransport(lambda r: httpx.Response(400, json={"error": {"message": message}})))
+    try:
+        collect(client, system="s", messages=[{"role": "user", "text": "q"}], tools=[TOOL], allow_tools=True)
+    except LLMError as exc:
+        assert "不能调用工具" in str(exc) and "HTTP 400" in str(exc) and not exc.retryable
+    else:  # pragma: no cover
+        raise AssertionError("expected LLMError")

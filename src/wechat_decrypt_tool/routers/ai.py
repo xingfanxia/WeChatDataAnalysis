@@ -17,7 +17,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from ..ai.agent import tool_label
-from ..ai.llm import LLMError, build_client
+from ..ai.llm import LLMError, ToolDef, build_client
 from ..ai.service import SERVICE, ServiceError
 from ..ai.settings import SETTINGS, SettingsError
 from ..agent_api.registry import list_tools
@@ -126,6 +126,15 @@ async def set_default_provider(body: dict[str, Any] = Body(...)) -> dict[str, An
     return {"settings": SETTINGS.public_settings()}
 
 
+# Offered (and never run) during the connection test, so a model that cannot take
+# function tools on this endpoint fails the test instead of the first question.
+_PROBE_TOOL = ToolDef(
+    "connectivity_probe",
+    "Unused. Present only to check that this model accepts function tools. Do not call it.",
+    {"type": "object", "properties": {}},
+)
+
+
 @router.post("/settings/providers/{provider_id}/test", summary="测试服务商连接")
 async def test_provider(provider_id: str, body: Optional[dict[str, Any]] = Body(None)) -> dict[str, Any]:
     try:
@@ -139,8 +148,8 @@ async def test_provider(provider_id: str, body: Optional[dict[str, Any]] = Body(
         async for event in client.stream_turn(
             system="This is a connectivity check. Reply with the single word OK.",
             messages=[{"role": "user", "text": "ping"}],
-            tools=[],
-            allow_tools=False,
+            tools=[_PROBE_TOOL],
+            allow_tools=True,
         ):
             if event.kind == "text":
                 text += event.text

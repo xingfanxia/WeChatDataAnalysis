@@ -139,3 +139,19 @@ def test_token_and_remote_requests_are_refused(client, tmp_path):
     app.include_router(ai_router.router)
     with TestClient(app, client=("192.168.1.20", 50000)) as remote:
         assert remote.get("/api/ai/settings").status_code == 403
+
+
+def test_connection_test_offers_a_tool(client, monkeypatch):
+    # A model that cannot take function tools must fail the test, not the first question.
+    provider = configure(client)
+    fakes = []
+
+    def fake_build(provider, key, model):
+        fakes.append(FakeClient([step(text="OK")]))
+        return fakes[-1]
+
+    monkeypatch.setattr(ai_router, "build_client", fake_build)
+    result = client.post(f"/api/ai/settings/providers/{provider['id']}/test", json={}).json()
+    assert result["ok"] is True and result["reply"] == "OK"
+    call = fakes[0].calls[0]
+    assert call["allow_tools"] is True and list(call["tools"]) == ["connectivity_probe"]
