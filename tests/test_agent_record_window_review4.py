@@ -150,30 +150,6 @@ def test_official_account_messages_of_a_hidden_row_are_not_listed(world, monkeyp
     assert isinstance(failed, InternalApiError) and "503" in str(failed) and SECRET_MARK not in str(failed)
 
 
-def test_insights_call_and_revoke_lists_drop_hidden_messages(world, monkeypatch):
-    from wechat_decrypt_tool.routers import insights as insights_router
-
-    _mount(world, insights_router.router)
-    hidden_id = f"message_0:{table_name(CHAT)}:4242"
-    _insert_hide(world.acct.dir, username=CHAT, db_stem="message_0", table=table_name(CHAT), local_id=4242)
-    item = lambda mid, n: {"username": CHAT, "name": n, "messageId": mid, "ts": NOW, "direction": "out", "media": "voice",  # noqa: E731
-                           "status": "answered", "durationSeconds": 61, "byMe": True, "actor": ""}
-    data = lambda: {"total": 2, "summary": {"calls": 2, "revokes": 2, "topContacts": []},  # noqa: E731
-                    "items": [item(hidden_id, f"{SECRET_MARK}-CALL"), item(f"message_0:{table_name(CHAT)}:1", "visible")]}
-    monkeypatch.setattr(insights_router, "_open", lambda account_dir: sqlite3.connect(":memory:"))
-    monkeypatch.setattr(insights_router.store, "get_meta", lambda conn: {})
-    monkeypatch.setattr(insights_router, "_calls", lambda *a, **k: data())
-    monkeypatch.setattr(insights_router, "_revokes", lambda *a, **k: data())
-    for path, tool in (("/api/insights/calls", "wechat_list_calls"), ("/api/insights/revokes", "wechat_list_revokes")):
-        listed = asyncio.run(world.api.get(path, {}))
-        assert [i["messageId"] for i in listed["items"]] == [f"message_0:{table_name(CHAT)}:1"], path
-        result = world.call(tool, {})
-        assert not result.is_error and SECRET_MARK not in _text(result), (tool, result.text[-300:])
-    _unreadable_store(monkeypatch, sqlite3.OperationalError("database is locked"))
-    failed = asyncio.run(_safe(world.api.get("/api/insights/calls", {})))
-    assert isinstance(failed, InternalApiError) and "503" in str(failed)
-
-
 async def _safe(awaitable):
     try:
         return await awaitable

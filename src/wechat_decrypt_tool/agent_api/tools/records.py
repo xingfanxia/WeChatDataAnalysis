@@ -253,7 +253,8 @@ async def get_official_account_messages(context: ToolContext, arguments: dict[st
         for a in articles[:8]:
             summary = one_line(a.get("summary") or a.get("des") or "", 200)
             lines.append(f"- {when} {one_line(a.get('title') or '', 160)}{' — ' + summary if summary else ''} <{str(a.get('url') or '')[:300]}>")
-    _page_footer(lines, has_more=bool(data.get("hasMore")), offset=offset, count=len(items))
+    # Advance by the rows the route consumed (`scanned`), not the articles shown: rows it cannot parse show nothing.
+    _page_footer(lines, has_more=bool(data.get("hasMore")), offset=offset, count=int(data.get("scanned") or len(items)))
     return ToolResult(text=clip_text("\n".join(lines)), structured={"username": username, "items": [compact_item(i, drop={"cover"}) for i in items], "has_more": bool(data.get("hasMore"))})
 
 

@@ -217,11 +217,19 @@ def _ranking(conn, p, *, limit, offset, usernames=None):
     )
 
 
+def _hidden(account_dir) -> set[tuple[str, str, int]]:
+    """Messages hidden in this app: their calls and revoke notices are left out before paging (lists, tool pages,
+    exports alike); the summary counts stay totals. An unreadable local-edits store fails the request."""
+
+    return HiddenIndex(account_dir).rows
+
+
 def _calls(conn, account_dir, p, *, limit, offset):
     since, until = _range(p)
     return records.list_calls(
         conn, account_dir, usernames=_usernames(p), since=since, until=until,
         status=_str(p, "status"), media=_str(p, "media"), direction=_str(p, "direction"), q=_str(p, "q"), limit=limit, offset=offset,
+        exclude=_hidden(account_dir),
     )
 
 
@@ -230,6 +238,7 @@ def _revokes(conn, account_dir, p, *, limit, offset):
     return records.list_revokes(
         conn, account_dir, usernames=_usernames(p), since=since, until=until,
         by=_str(p, "by", "all", {"all", "me", "others"}), q=_str(p, "q"), limit=limit, offset=offset,
+        exclude=_hidden(account_dir),
     )
 
 
@@ -413,14 +422,6 @@ def insights_changes(request: Request, account: Optional[str] = None):
         conn.close()
 
 
-def _visible(account_dir, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Listed calls and revoke notices minus messages hidden in this app (the counts in `summary` are left as
-    they are: totals, not messages). An unreadable local-edits store fails the request."""
-
-    hidden = HiddenIndex(account_dir)
-    return [i for i in items if not hidden.message_id(str(i.get("messageId") or ""))] if hidden else items
-
-
 @router.get(f"{_P}/calls", summary="通话记录（来自聊天里的通话消息）")
 def insights_calls(request: Request, account: Optional[str] = None):
     p = request.query_params
@@ -429,7 +430,6 @@ def insights_calls(request: Request, account: Optional[str] = None):
     try:
         limit, offset = _paging(p)
         data = _calls(conn, account_dir, p, limit=limit, offset=offset)
-        data["items"] = _visible(account_dir, data["items"])
         _with_avatars(request, account_dir, data["items"])
         _with_avatars(request, account_dir, data["summary"]["topContacts"])
         return _envelope(conn, account_dir, offset=offset, hasMore=offset + len(data["items"]) < data["total"], **data)
@@ -445,7 +445,6 @@ def insights_revokes(request: Request, account: Optional[str] = None):
     try:
         limit, offset = _paging(p)
         data = _revokes(conn, account_dir, p, limit=limit, offset=offset)
-        data["items"] = _visible(account_dir, data["items"])
         _with_avatars(request, account_dir, data["items"])
         return _envelope(conn, account_dir, offset=offset, hasMore=offset + len(data["items"]) < data["total"], **data)
     finally:

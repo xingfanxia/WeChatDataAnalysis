@@ -15,7 +15,6 @@ from .overlay import (
     HiddenIndex,
     drop_hidden_items,
     drop_hidden_revoke_records,
-    drop_hidden_rows,
     drop_private,
     export_marker_html,
     export_marker_text,
@@ -24,6 +23,7 @@ from .overlay import (
     export_warning,
     extra_scan,
     finish_page,
+    hidden_local_ids_sql,
     is_hidden,
     local_anchor,
     overlay_list,
@@ -36,7 +36,7 @@ from .rows import captured_row
 from .store import StoreUnreadable
 
 __all__ = [
-    "HiddenIndex", "StoreUnreadable", "annotate_export", "drop_hidden_items", "drop_hidden_revoke_records", "drop_hidden_rows", "attach_revoked_originals", "captured_row", "chunk_line_filter", "drop_private", "export_marker_html", "export_marker_text", "export_rows",
-    "export_summary", "export_warning", "extra_scan", "finish_page", "is_hidden", "local_anchor", "overlay_list",
+    "HiddenIndex", "StoreUnreadable", "annotate_export", "drop_hidden_items", "drop_hidden_revoke_records", "attach_revoked_originals", "captured_row", "chunk_line_filter", "drop_private", "export_marker_html", "export_marker_text", "export_rows",
+    "export_summary", "export_warning", "extra_scan", "finish_page", "hidden_local_ids_sql", "is_hidden", "local_anchor", "overlay_list",
     "overlay_search", "overlay_session_previews", "overlay_window",
 ]

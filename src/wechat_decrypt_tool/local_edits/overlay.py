@@ -382,9 +382,6 @@ class HiddenIndex:
         key = item_key(str(message_id or ""))
         return key is not None and key in self.rows
 
-    def row(self, db_path: Any, table: str, local_id: Any) -> bool:
-        return (base_stem(Path(str(db_path)).stem), str(table).lower(), int(local_id or 0)) in self.rows
-
     def chat_local(self, username: str, local_id: Any) -> bool:
         """A row of `username`'s chat table by local id (any shard: a conservative over-match)."""
 
@@ -418,14 +415,15 @@ def drop_hidden_items(account_dir: Path, items: list[dict[str, Any]]) -> list[di
     return kept
 
 
-def drop_hidden_rows(account_dir: Path, db_path: Any, table: str, items: list[dict[str, Any]], *,
-                     local_id_key: str = "local_id") -> list[dict[str, Any]]:
-    """Items read straight from one message table (`/api/biz/messages`) minus rows hidden in this app."""
+def hidden_local_ids_sql(account_dir: Path, db_path: Any, table: str) -> str:
+    """` AND local_id NOT IN (...)` for the rows of one message table hidden in this app ("" when none), so a
+    route that pages that table straight from SQL (`/api/biz/messages`) leaves them out before LIMIT/OFFSET and
+    its `scanned` / offsets count the same rows the caller sees. Integers only (from the store)."""
 
     hidden = HiddenIndex(account_dir)
-    if not hidden:
-        return items
-    return [i for i in items if not hidden.row(db_path, table, i.get(local_id_key))]
+    stem, wanted = base_stem(Path(str(db_path)).stem), str(table).lower()
+    ids = sorted({int(local_id) for (s, t, local_id) in hidden.rows if s == stem and t == wanted})
+    return f" AND local_id NOT IN ({', '.join(str(i) for i in ids)})" if ids else ""
 
 
 def drop_hidden_revoke_records(account_dir: Path, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
