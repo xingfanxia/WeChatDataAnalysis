@@ -259,5 +259,8 @@ html, body { margin: 0; }
 .wcef-rec-link small { display: block; margin-top: 2px; color: #8a8f99; }
 .wcef-rec-nested { display: block; width: 100%; padding: 8px 10px; border: 0; border-radius: 4px; background: #fff; text-align: left; cursor: pointer; font: inherit; }
 .wcef-rec-nested small { display: block; margin-top: 2px; color: #8a8f99; }
+.wcef-rec-file { display: block; padding: 8px 10px; border-radius: 4px; background: #fff; }
+.wcef-rec-file small { display: block; margin-top: 2px; color: #8a8f99; }
+.wcef-rec-length { display: block; margin-top: 2px; color: #8a8f99; font-size: 12px; }
 .wcef-empty { padding: 24px 0; color: #8a8f99; text-align: center; }
 """.strip()

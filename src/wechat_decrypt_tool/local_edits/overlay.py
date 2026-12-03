@@ -395,6 +395,33 @@ class HiddenIndex:
         return (str(username), int(server_id or 0)) in self.by_server
 
 
+class HiddenServerIds:
+    """`server_id in this`: a message with this server id, in any chat, has an active hide.
+
+    For a chat export's forwarded histories: an item that names its source message by server id
+    (`fromnewmsgid`) must not bring that message's picture into the export when the message is hidden.
+    The store is read on the first test only (exports with no such item never read it); a store that cannot be
+    read makes every server id count as hidden (nothing is looked up by server id, the export goes on)."""
+
+    def __init__(self, account_dir: Path) -> None:
+        self._account_dir = Path(account_dir)
+        self._ids: Optional[frozenset[int]] = None
+        self._unreadable = False
+
+    def __contains__(self, server_id: Any) -> bool:
+        if self._ids is None and not self._unreadable:
+            try:
+                self._ids = frozenset(sid for _chat, sid in HiddenIndex(self._account_dir).by_server)
+            except StoreUnreadable:
+                self._unreadable = True
+        if self._unreadable:
+            return True
+        try:
+            return int(server_id or 0) in self._ids
+        except (TypeError, ValueError):
+            return True
+
+
 def drop_hidden_items(account_dir: Path, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Chat-builder items (`_forkRow` captured) minus hidden ones, judged like the chat list (`resolve_captured`).
     For lookups outside the chat routes that return such items (favorites' `originalMessage`)."""

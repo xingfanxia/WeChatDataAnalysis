@@ -77,7 +77,7 @@ MCP 客户端 ──► /mcp ─────────┐
 - 嵌套的聊天记录按 server id 打开原消息时，在本应用里隐藏的原消息当作没找到。
 - 每条都显示发送者名字，和微信自己的聊天记录页一样；上游只在群聊的转发记录里显示。
 
-MCP 工具只给窗口显示的内容，规则见 [agent-access.md](agent-access.md)「看图和读文件」。
+MCP 工具只给窗口显示的内容，规则见 [agent-access.md](agent-access.md)「看图和读文件」。导出用的是同一份记录，HTML 查看器按窗口的读法列条目，见 [exports.md](exports.md)「合并转发」。
 
 ## 做不了的部分
 
