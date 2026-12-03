@@ -21,8 +21,8 @@ from test_agent_fourth_review import World, history_message, world  # noqa: F401
 def test_voice_length_is_milliseconds_shown_as_whole_seconds(duration, seconds):
     from wechat_decrypt_tool.agent_api.render import window_presentation, window_record
 
-    _n, items, chat_room = window_record(f'<recordinfo><datalist><dataitem datatype="3"><duration>{duration}</duration></dataitem></datalist></recordinfo>')
-    shown = window_presentation(items[0], chat_room)
+    _n, items, _chat_room = window_record(f'<recordinfo><datalist><dataitem datatype="3"><duration>{duration}</duration></dataitem></datalist></recordinfo>')
+    shown = window_presentation(items[0])
     assert shown.get("seconds") == seconds and "duration" not in shown, shown
 
 
@@ -34,8 +34,8 @@ def test_voice_length_is_milliseconds_shown_as_whole_seconds(duration, seconds):
 def test_video_length_is_seconds_shown_as_minutes_and_seconds(duration, length):
     from wechat_decrypt_tool.agent_api.render import window_presentation, window_record
 
-    _n, items, chat_room = window_record(f'<recordinfo><datalist><dataitem datatype="4"><duration>{duration}</duration></dataitem></datalist></recordinfo>')
-    shown = window_presentation(items[0], chat_room)
+    _n, items, _chat_room = window_record(f'<recordinfo><datalist><dataitem datatype="4"><duration>{duration}</duration></dataitem></datalist></recordinfo>')
+    shown = window_presentation(items[0])
     assert shown.get("length") == length and "duration" not in shown, shown
 
 

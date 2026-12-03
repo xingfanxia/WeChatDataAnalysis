@@ -6,6 +6,7 @@ import re
 import sqlite3
 import time
 from collections import Counter
+from ... import local_edits as fork_local_edits  # fork: hidden messages are never quoted
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -598,6 +599,7 @@ def _compute_peak_day_details(
                 where
                 + " AND sender_username = ? AND render_type = 'text' "
                 + "AND \"text\" IS NOT NULL AND TRIM(CAST(\"text\" AS TEXT)) != ''"
+                + fork_local_edits.hidden_fts_sql(account_dir)
             )
             params_text = (day_start, day_end, sender)
 
@@ -769,7 +771,7 @@ def compute_global_overview_stats(
                 try:
                     rows_p = conn.execute(
                         f"SELECT \"text\" AS txt, COUNT(1) AS cnt "
-                        f"FROM message_fts WHERE {where} AND render_type = 'text' "
+                        f"FROM message_fts WHERE {where} AND render_type = 'text'{fork_local_edits.hidden_fts_sql(account_dir)} "
                         "  AND \"text\" IS NOT NULL "
                         "  AND TRIM(\"text\") != '' "
                         "  AND LENGTH(TRIM(\"text\")) <= 12 "
@@ -1053,7 +1055,8 @@ def compute_global_overview_stats(
                         "SELECT message_content AS txt, COUNT(1) AS cnt "
                         f"FROM {qt} "
                         f"WHERE local_type = 1 "
-                        f"  AND {ts_expr} >= ? AND {ts_expr} < ?{sender_where} "
+                        f"  AND {ts_expr} >= ? AND {ts_expr} < ?{sender_where}"
+                        f"{fork_local_edits.hidden_local_ids_sql(account_dir, db_path, table_name, unreadable=' AND 0')} "
                         "  AND message_content IS NOT NULL "
                         "  AND TRIM(CAST(message_content AS TEXT)) != '' "
                         "  AND LENGTH(TRIM(CAST(message_content AS TEXT))) <= 12 "

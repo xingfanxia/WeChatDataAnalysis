@@ -3,7 +3,8 @@
 1. Choosing the stored column is bounded before any decoding: no unbounded zstd, serialized sizes checked
    before conversion, rows that cannot be settled within the bounds refused.
 2. The record the app displays (the /around `recordItem`) must match the strictly parsed stored record item
-   by item, however the app's renderer picked it; otherwise the row is refused.
+   by item, however the app's renderer picked it; otherwise the row is refused. (Since the page gets the
+   stored record document itself, the decoy and start-tag cases below display and open the real record.)
 
 Real /api/chat/messages/around and /raw routes over a synthetic message database where noted.
 The tests marked "first run on 68f8c97" failed there. Synthetic data only.
@@ -29,17 +30,15 @@ CHAT = "team@chatroom"
 MESSAGE_ID = f"message_0:Msg_{hashlib.md5(CHAT.encode()).hexdigest()}:1"
 
 
-def _never_either(result) -> None:
-    assert result.is_error, result.text[:300]
-    assert "belongs to item #2" not in result.text and "another chat's file" not in result.text, result.text[:300]
-
-
 # --------------------------------------------------------------------------- 2. what the app displays (first run on 68f8c97)
 
 
-def test_escaped_record_marker_before_the_real_one_is_refused(world):
-    """A compressed row: the app unescapes the whole message, so an escaped `<recorditem>` in the title becomes
-    the first record it finds and displays; the real element holds another record. Neither may be opened."""
+def test_escaped_record_marker_before_the_real_one_is_never_displayed_or_opened(world):
+    """A compressed row: upstream's renderer unescapes the whole message, so an escaped `<recorditem>` in the
+    title became the first record it found and displayed (the decoy), while the real element holds another
+    record. The page now gets the real element's record (`stored_record.record_item_for_window`, the same
+    strict envelope parse the tools bind with), so the decoy is neither displayed nor opened, and the real
+    record's own item #2 opens."""
 
     _put_secret_everywhere(world)
     _put_other_file(world)
@@ -47,27 +46,31 @@ def test_escaped_record_marker_before_the_real_one_is_refused(world):
     stored = (f'wxid_alice:\n<msg><appmsg appid="" sdkver="0"><title>{decoy}</title><type>19</type>'
               f'<recorditem><![CDATA[{GOOD}]]></recorditem></appmsg></msg>')
     ref = world.add(stored, compressed=True)
-    listing = world.call("wechat_get_message", {"ref": ref})
-    # The app displays the decoy record: its item #2 carries the other file's checksum.
     from wechat_decrypt_tool.agent_api.render import window_items
 
     chat, mid = ref[6:-2].split("|", 1)
     shown = asyncio.run(world.api.get("/api/chat/messages/around", {"username": chat, "anchor_id": mid, "before": 0, "after": 0}))
     record_item = next(m for m in shown["messages"] if m["id"] == mid)["recordItem"]
-    assert window_items(record_item)[1][1]["fullmd5"] == hashlib.md5(OTHER_FILE).hexdigest()
-    for item in (1, 2):
-        _never_either(_read(world, ref, item))
-    assert "cannot be confirmed" in listing.text
+    assert record_item == GOOD
+    assert window_items(record_item)[1][1]["fullmd5"] == hashlib.md5(SECRET).hexdigest()
+    first = _read(world, ref, 1)
+    assert first.is_error and "belongs to item #2" not in first.text and "another chat's file" not in first.text
+    second = _read(world, ref, 2)
+    assert not second.is_error and "belongs to item #2 only" in second.text and "another chat's file" not in second.text
+    listing = world.call("wechat_get_message", {"ref": ref})
+    assert "cannot be confirmed" not in listing.text
 
 
 @pytest.mark.parametrize("start_tag", ['<recorditem kind="1">', "<recorditem >", "<recorditem\n>"])
-def test_record_start_tag_the_app_does_not_match_is_refused(world, start_tag):
-    """The app's renderer matches only `<recorditem>` exactly, so it displays no record for these rows."""
+def test_record_start_tags_upstream_did_not_match_now_display_and_open(world, start_tag):
+    """Upstream's renderer matched only `<recorditem>` exactly and displayed no record for these rows; the page
+    now gets the element's record through the XML parser, as the strict parse reads it, so both agree."""
 
     _put_secret_everywhere(world)
     stored = f'<msg><appmsg><type>19</type>{start_tag}<![CDATA[{GOOD}]]></recorditem></appmsg></msg>'
     ref = world.add(stored)
-    _never_either(_read(world, ref, 2))
+    result = _read(world, ref, 2)
+    assert not result.is_error and "belongs to item #2 only" in result.text, result.text[:300]
 
 
 @pytest.mark.parametrize("compressed", [False, True], ids=["plain row", "zstd row"])

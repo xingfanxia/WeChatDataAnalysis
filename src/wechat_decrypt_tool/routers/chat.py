@@ -104,6 +104,7 @@ from ..sqlite_diagnostics import collect_sqlite_diagnostics, format_sqlite_diagn
 from ..source_fallback import build_source_fallback_meta
 from ..standalone_sync import STANDALONE_SYNC, sync_owns_reads
 from .. import local_edits as fork_local_edits  # fork: local-edit overlay + revoked originals
+from ..agent_api import stored_record as fork_stored_record  # fork: faithful forwarded-history records
 from .chat_contacts import _load_enterprise_contact_info
 from ..wcdb_realtime import (
     WCDBRealtimeError,
@@ -3632,7 +3633,8 @@ def _append_full_messages_from_rows(
                 "objectNonceId": object_nonce_id,
                 "from": from_name,
                 "fromUsername": from_username,
-                "recordItem": record_item,
+                "recordItem": fork_stored_record.record_item_for_window(r, render_type, record_item),  # fork: the stored record document
+                "_forkRow": fork_local_edits.captured_row(r),  # fork: what hide/edit decisions are made on
                 "imageMd5": image_md5,
                 "imageFileId": image_file_id,
                 "imageGroupType": image_group_type,
@@ -3888,6 +3890,7 @@ def _postprocess_full_messages(
     head_image_db_path: Path,
     rt_conn: Any = None,
 ) -> None:
+    fork_local_edits.drop_private(merged)  # fork: private item fields never leave in a response
     _postprocess_transfer_messages(merged)
 
     # Some appmsg payloads provide only `from` (sourcedisplayname) but not `fromUsername` (sourceusername).
@@ -5781,7 +5784,8 @@ def _collect_chat_messages(
                         "objectNonceId": object_nonce_id,
                         "from": from_name,
                         "fromUsername": from_username,
-                        "recordItem": record_item,
+                        "recordItem": fork_stored_record.record_item_for_window(r, render_type, record_item),  # fork: the stored record document
+                        "_forkRow": fork_local_edits.captured_row(r),  # fork: what hide/edit decisions are made on
                         "imageMd5": image_md5,
                         "imageFileId": image_file_id,
                         "imageGroupType": image_group_type,
@@ -7182,7 +7186,8 @@ def list_chat_messages(
                         "objectNonceId": object_nonce_id,
                         "from": from_name,
                         "fromUsername": from_username,
-                        "recordItem": record_item,
+                        "recordItem": fork_stored_record.record_item_for_window(r, render_type, record_item),  # fork: the stored record document
+                        "_forkRow": fork_local_edits.captured_row(r),  # fork: what hide/edit decisions are made on
                         "imageMd5": image_md5,
                         "imageFileId": image_file_id,
                         "emojiMd5": emoji_md5,
@@ -8361,14 +8366,13 @@ async def search_chat_messages(
         allow_native_enrichment=allow_native_enrichment,
     )
     if isinstance(response, dict):
-        try:  # fork: revoked originals and local edits in search hits
-            response = fork_local_edits.overlay_search(
-                _resolve_account_dir(account), response, q=q, username=username, sender=sender,
-                session_type=_normalize_session_type(session_type), start_time=start_time, end_time=end_time,
-                render_types=render_types, offset=int(offset), base_url=str(request.base_url).rstrip("/"),
-            )
-        except HTTPException:
-            pass
+        # fork: revoked originals and local edits in search hits. Never return the index's hits unless this
+        # filter finished: an unreadable local-edits store or account propagates (503 / error), no hits.
+        response = fork_local_edits.overlay_search(
+            _resolve_account_dir(account), response, q=q, username=username, sender=sender,
+            session_type=_normalize_session_type(session_type), start_time=start_time, end_time=end_time,
+            render_types=render_types, offset=int(offset), base_url=str(request.base_url).rstrip("/"),
+        )
         if source_requested in {"auto", "realtime", "decrypted"}:
             response.setdefault("source", "decrypted_index")
             response.setdefault(
@@ -9138,6 +9142,8 @@ async def resolve_nested_chat_history(
 
                 if row is None:
                     continue
+                if fork_local_edits.is_hidden(account_dir, db_path, table_name, row):  # fork: hidden in this app (this very row)
+                    continue
 
                 found_appmsg = True
                 raw_text = _decode_message_content(row["compress_content"], row["message_content"]).strip()
@@ -9170,7 +9176,7 @@ async def resolve_nested_chat_history(
                     # Found an app message, but not a merged-forward chat history.
                     continue
 
-                record_item = str(parsed.get("recordItem") or "").strip()
+                record_item = fork_stored_record.record_item_for_window(row, "chatHistory", str(parsed.get("recordItem") or "")).strip()  # fork: the stored record document
                 if not record_item:
                     continue
 
@@ -9245,6 +9251,8 @@ async def resolve_app_message(
                     row = None
 
                 if row is None:
+                    continue
+                if fork_local_edits.is_hidden(account_dir, db_path, table_name, row):  # fork: hidden in this app (this very row)
                     continue
 
                 found_appmsg = True

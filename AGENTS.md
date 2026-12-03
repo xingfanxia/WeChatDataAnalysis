@@ -30,7 +30,7 @@ Fork code lives in new modules so upstream merges stay small:
 |---|---|
 | `src/wechat_decrypt_tool/standalone.py` | `is_standalone()` switch (default on) |
 | `src/wechat_decrypt_tool/standalone_sync/` | keeps decrypted sqlite fresh from the live encrypted databases |
-| `src/wechat_decrypt_tool/agent_api/` | tool registry shared by MCP and the assistant; tools in `agent_api/tools/`; `local_files.py` finds and verifies the local file behind an attachment (descriptor-anchored, no symlinks), `local_media.py` reads pictures from local files only, `file_text.py` extracts text in a sandboxed child process (`docs/fork/agent-access.md`, 看图和读文件) |
+| `src/wechat_decrypt_tool/agent_api/` | tool registry shared by MCP and the assistant; tools in `agent_api/tools/`; `local_files.py` finds and verifies the local file behind an attachment (descriptor-anchored, no symlinks), `local_media.py` reads pictures from local files only, `file_text.py` extracts text in a sandboxed child process, `stored_record.py` reads a forwarded history's record document from the stored message for both the chat window and the tools (`docs/fork/agent-access.md`, 看图和读文件) |
 | `src/wechat_decrypt_tool/access_control.py`, `routers/access.py` | API token (MCP only), per-request Host/Origin/Fetch-Metadata checks (`docs/fork/agent-access.md`) |
 | `src/wechat_decrypt_tool/routers/mcp.py` | MCP endpoint |
 | `src/wechat_decrypt_tool/ai/`, `routers/ai.py` | AI assistant backend |

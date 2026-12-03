@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import io
 import re
 import time
 from datetime import date, datetime
@@ -21,11 +20,11 @@ from ..render import (
     RecordError,
     parse_record_document,
     project_displayed_record,
-    record_from_message,
     shown_item_text,
     render_content,
     render_messages,
 )
+from ..stored_record import RAW_XML_MAX_BYTES, ZSTD_MAGIC as _ZSTD_MAGIC, bounded_zstd_status as _bounded_zstd_status, column_document
 from ..resolve import Chat, account_arg, chat_for_username, resolve_chat, resolve_member
 from ..timeparse import TIME_ARG_HELP, format_ts, local_tz_label, resolve_range
 from ._util import ACCOUNT_PROP, clip_text, int_arg, parse_ref
@@ -103,8 +102,8 @@ async def load_ref(context: ToolContext, ref: Any, account: Optional[str], *, be
 
     Refuses a ref whose id names another chat's table, a missing message, and a
     message the owner hid in this app: the backend still returns a hidden anchor
-    (content blanked, attachment fields kept) so the UI can draw its placeholder,
-    but no tool renders it, returns its fields or looks up its media or file.
+    (only its position and sender: `local_edits.overlay.seal_hidden_anchor`) so the
+    UI can draw its placeholder, but no tool renders it or looks up its media or file.
     """
 
     username, message_id = parse_ref(ref)
@@ -585,10 +584,8 @@ async def get_message(context: ToolContext, arguments: dict[str, Any]) -> ToolRe
 
 QUOTE_FULL_CHARS = 4000
 _RAW_MESSAGE_ID_RE = re.compile(r"^[A-Za-z0-9_\-]{1,64}:[A-Za-z0-9_]{1,80}:\d{1,12}$")
-_ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
-RAW_XML_MAX_BYTES = 1024 * 1024  # cap of `_raw_xml`'s own decoding (hex bytes, zstd frames; plain text passes as is)
-# and of `_column_state` (every column read to bind a forwarded record: serialized size, then decoded size)
-_ZSTD_MAX_WINDOW = 1 << 21
+# RAW_XML_MAX_BYTES caps `_raw_xml`'s own decoding (hex bytes, zstd frames; plain text passes as is) and
+# `_column_state` (every column read to bind a forwarded record: serialized size, then decoded size).
 
 
 def _int(value: Any) -> int:
@@ -648,34 +645,6 @@ def _bounded_zstd(data: bytes) -> bytes:
     return out if status == "ok" else b""
 
 
-def _bounded_zstd_status(data: bytes) -> tuple[bytes, str]:
-    """(bytes, "ok"|"too_large"|"invalid"): a zstd frame decompressed by streaming, up to `RAW_XML_MAX_BYTES`.
-
-    `ZstdDecompressor().decompress()` allocates the content size the frame header
-    declares (ignoring `max_output_size`), so a row can make it reserve any amount.
-    The stream reader fills small buffers instead, and the window is capped.
-    """
-
-    try:
-        import zstandard
-
-        reader = zstandard.ZstdDecompressor(max_window_size=_ZSTD_MAX_WINDOW).stream_reader(io.BytesIO(data))
-        chunks: list[bytes] = []
-        total = 0
-        with reader:
-            while True:
-                chunk = reader.read(65536)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > RAW_XML_MAX_BYTES:
-                    return b"", "too_large"
-                chunks.append(chunk)
-        return b"".join(chunks), "ok"
-    except Exception:
-        return b"", "invalid"
-
-
 RECORD_UNCONFIRMED = "The forwarded items' pictures and files cannot be confirmed:"
 DISPLAY_MISMATCH = "the record the app displays and the stored record cannot be confirmed to be the same."
 # Fields compared between the displayed record and the stored one, item by item (with the item count).
@@ -704,7 +673,10 @@ async def stored_forwarded_items(context: ToolContext, username: str, message_id
        rendered) is projected the way the chat window lists it (`render.project_displayed_record`) and must
        match the stored record (`_same_record`): the same number of items, and for each of the first
        MAX_FORWARDED_ITEMS every value the tools return (`_COMPARED_FIELDS`), plus the checksums of items
-       that can be opened. Otherwise refused.
+       that can be opened. Otherwise refused. The route gives the page the stored record document itself
+       whenever the column the app shows holds one (`stored_record.record_item_for_window`); the comparison
+       then checks the window's lenient reading of that text against the strict one, and still catches a
+       page that got upstream's extraction or the other column.
     Returns (item count, stored items, listed items): the stored items choose files and checksums; the listed
     items are what is shown (equal in every compared value). ToolError when refused.
     """
@@ -753,8 +725,10 @@ def _column_state(value: Any) -> tuple[str, Any]:
     """("empty"|"too_large"|"not_a_record"|"record", items or reason) for one stored column.
 
     The serialized value is size-checked before any conversion: `0x<hex>` (bytes) at most
-    2 * RAW_XML_MAX_BYTES hex digits, text at most RAW_XML_MAX_BYTES characters. A zstd frame is decompressed
-    by streaming up to RAW_XML_MAX_BYTES (`_bounded_zstd_status`); the result must be strict UTF-8.
+    2 * RAW_XML_MAX_BYTES hex digits, text at most RAW_XML_MAX_BYTES characters. The bytes then go through
+    `stored_record.column_document` (zstd only by streaming up to RAW_XML_MAX_BYTES, strict UTF-8, one
+    chat-history message), the same function that gives the chat page its record document, and the
+    document is parsed strictly.
     """
 
     if value is None or value == "":
@@ -770,23 +744,15 @@ def _column_state(value: Any) -> tuple[str, Any]:
     else:
         if len(text) > RAW_XML_MAX_BYTES:
             return "too_large", None
-        data = text.encode("utf-8")
-    if not data:
-        return "empty", None
-    if data.startswith(_ZSTD_MAGIC):
-        data, status = _bounded_zstd_status(data)
-        if status == "too_large":
-            return "too_large", None
-        if status != "ok":
-            return "not_a_record", "the stored message cannot be read."
-    if len(data) > RAW_XML_MAX_BYTES:
-        return "too_large", None
+        try:
+            data = text.encode("utf-8")
+        except UnicodeEncodeError:
+            return "not_a_record", "the stored message is not UTF-8 text."
+    state, document = column_document(data)
+    if state != "document":
+        return state, document
     try:
-        xml = data.decode("utf-8")
-    except UnicodeDecodeError:
-        return "not_a_record", "the stored message is not UTF-8 text."
-    try:
-        return "record", parse_record_document(record_from_message(xml), MAX_FORWARDED_ITEMS)
+        return "record", parse_record_document(document, MAX_FORWARDED_ITEMS)
     except RecordError as exc:
         return "not_a_record", str(exc)
 

@@ -27,6 +27,7 @@ from ..chat_helpers import (
 from ..sqlite_diagnostics import is_usable_sqlite_db
 from ..source_fallback import build_source_fallback_meta
 from ..wcdb_realtime import WCDB_REALTIME, exec_query as _wcdb_exec_query, get_display_names as _wcdb_get_display_names
+from .. import local_edits as fork_local_edits  # fork: hidden messages stay hidden
 
 router = APIRouter()
 
@@ -1986,6 +1987,7 @@ def list_revoke_records(
                 "atUserList": _text(r["at_user_list"], max_len=320),
             }
             items.append(item)
+    items = fork_local_edits.drop_hidden_revoke_records(ctx.account_dir, items)  # fork: a hidden message's record
     contact_map = _resolve_general_contacts(
         account_dir=ctx.account_dir,
         account_name=account_name,

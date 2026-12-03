@@ -50,24 +50,8 @@ def test_backend_projection_lists_what_the_chat_window_lists(case):
     assert [{f: item[f] for f in FIXTURES["fields"]} for item in items] == case["items"]
 
 
-@pytest.mark.parametrize("record", [
-    '<recordinfo><datalist><dataitem datatype="8"><datatitle>a.txt</datatitle>',
-    '<recordinfo><datalist><dataitem datatype="1"><recordxml><?xml version="1.0"?><recordinfo/></recordxml></dataitem></datalist></recordinfo>',
-    '<recordinfo><datalist><dataitem datatype="1"><datadesc>1 < 2</datadesc></dataitem></datalist></recordinfo>',
-    html.escape('<recordinfo><datalist><dataitem datatype="1"><datadesc>x</datadesc></dataitem></datalist></recordinfo>', quote=False),
-    '<recordinfo><datalist><dataitem datatype="1"><datadesc>a&#1;b</datadesc></dataitem></datalist></recordinfo>',
-    '<recordinfo><datalist><a:dataitem datatype="1"><datadesc>x</datadesc></a:dataitem></datalist></recordinfo>',
-    # The window would expand this internal entity; the backend refuses any DTD (stricter, never looser).
-    '<!DOCTYPE r [<!ENTITY x "y">]><recordinfo><datalist><dataitem datatype="1"><datadesc>&x;</datadesc></dataitem></datalist></recordinfo>',
-], ids=["not well-formed", "declaration in the middle", "raw less-than", "escaped envelope", "invalid character reference",
-        "unbound prefix", "DTD"])
-def test_records_the_window_cannot_list_are_refused(record):
-    """Checked in headless Chromium: the window lists 0 items for all but the DTD case."""
-
-    from wechat_decrypt_tool.agent_api.render import window_items
-
-    with pytest.raises(RecordError):
-        window_items(record)
+# Records the window cannot list, or lists while the backend refuses (DTD, namespaces, parsererror, a reference
+# that becomes a name character only for the browser), are cases of the shared fixture marked `backend_refuses`.
 
 
 # --------------------------------------------------------------------------- 1. a second item list (first run on be646ae)
@@ -118,7 +102,7 @@ def test_genuine_single_list_record_opens_and_lists_the_windows_values(world):
     assert not result.is_error and "belongs to item #2 only" in result.text, result.text[:300]
     listing = world.call("wechat_get_message", {"ref": ref})
     assert ": hello & welcome" in listing.text and "cannot be confirmed" not in listing.text, listing.text[-400:]
-    assert "Carol" not in listing.text  # not a group's history: the window shows no sender names
+    assert "Carol: hello & welcome" in listing.text  # the window shows every row's sender, group history or not
 
 
 # --------------------------------------------------------------------------- 3. over 200 items (first run on be646ae)
@@ -135,7 +119,7 @@ def test_records_over_200_items_open_their_first_200(world):
     beyond = world.call("wechat_read_file", {"ref": ref, "item": 201})
     assert beyond.is_error and "first 200 items" in beyond.text, beyond.text[:300]
     listing = world.call("wechat_get_message", {"ref": ref})
-    assert "Forwarded messages (201, the first 200 listed)" in listing.text and "#200:" in listing.text and "#201" not in listing.text
+    assert "Forwarded messages (201, the first 200 listed)" in listing.text and "#200 A: line 200" in listing.text and "#201" not in listing.text
 
 
 def test_sticker_md5_in_the_items_own_emojiitem_binds_like_the_window_reads_it(world):

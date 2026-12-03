@@ -20,6 +20,7 @@ from ..wcdb_realtime import (
     get_avatar_urls as _wcdb_get_avatar_urls,
     get_display_names as _wcdb_get_display_names,
 )
+from .. import local_edits as fork_local_edits  # fork: hidden messages stay hidden
 
 try:
     import zstandard as zstd
@@ -604,12 +605,13 @@ def get_biz_messages(
     # ... (后续数据库查询逻辑保持不变) ...
     messages = []
     scanned = 0
+    _fork_hidden = fork_local_edits.hidden_local_ids_sql(account_dir, target_db, table_name)  # fork: before paging
     try:
         if source_norm == "realtime" and rt_conn is not None:
             query = (
                 "SELECT local_id, create_time, message_content "
                 f"FROM {_quote_ident(table_name)} "
-                "WHERE local_type != 1 "
+                f"WHERE local_type != 1{_fork_hidden} "
                 f"ORDER BY create_time DESC LIMIT {int(limit)} OFFSET {int(offset)}"
             )
             rows = _exec_realtime_query(rt_conn, target_db, query)
@@ -628,7 +630,7 @@ def get_biz_messages(
             query = f"""
                 SELECT local_id, create_time, message_content
                 FROM [{table_name}]
-                WHERE local_type != 1
+                WHERE local_type != 1{_fork_hidden}
                 ORDER BY create_time DESC
                 LIMIT ? OFFSET ?
             """

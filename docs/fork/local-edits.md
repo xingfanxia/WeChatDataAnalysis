@@ -86,13 +86,21 @@
 
 ### 读接口在哪里套上覆盖
 
-都是 `routers/chat.py` 和 `chat_export_service.py` 里一两行的调用，覆盖逻辑全在 `local_edits/overlay.py`：
+都是 `routers/chat.py` 和 `chat_export_service.py` 里一两行的调用，覆盖逻辑全在 `local_edits/overlay.py`。
+
+**按返回的那一行判断**：聊天接口读出一行时记下它的标识和内容列（`local_type`、`message_content`、`compress_content`）的指纹（条目上的私有字段 `_forkRow`，`rows.captured_row`；`overlay.drop_private` 在 `finish_page` 和 `_postprocess_full_messages` 开头把它去掉，所以聊天消息、上下文、收藏的 `originalMessage` 等页面响应里都没有它）。这一条是否隐藏、修改和备注是否生效，都对着这个指纹和操作当时记下的那一行比（`overlay.resolve_captured`），不再按路径重新打开数据库读一遍。所以同步在两次读取之间替换数据库文件（`os.replace`）或改写这一行时，被判断的就是返回的那一份。比较不看 SQLite 的存储类：内容相同、只有存储类变了时隐藏照常生效（宁可多藏）。微信真的把这一行换成了别的内容、而返回的正是新内容时，隐藏不再适用，按冲突显示。搜索结果、语义搜索的句子和导出的文字不是从被检查的那一行读出的，只要有生效的隐藏就不显示，即使那一行后来变了。
+
+**读不出不等于没有**：没有修改库，或库里还没有表，当作没有任何修改；修改库的位置上有东西却用不了（是目录、悬空的符号链接，损坏、读错误，或锁被占用超过读取的等待时间）时，抛 `store.StoreUnreadable`。它故意不是 HTTPException，路上的 `except HTTPException` 吞不掉它，由应用统一转成 503（`routers/local_edits.install_store_error_handler`）：消息列表、上下文、会话列表、关键词搜索、语义搜索、导出都不返回内容，不当作「没有隐藏」。关键词搜索只有在隐藏过滤做完后才返回索引的命中（不论搜索状态是不是 success、查询有没有词）；语义搜索的句子和消息对不上号时整段不显示。两个搜索索引在建的时候都不看修改库（隐藏的消息照样进索引，按查询时过滤），所以修改库读不出不会改变写进索引的内容。读取连接设了 SQLite 的忙等待（`store.READ_BUSY_TIMEOUT`，10 秒）：界面保存一条本地修改时的写锁只有几毫秒，同时打开的聊天页会等它放开再读，不会报错；按 server id 找消息的两个接口把这时找到的行当作没找到。为搜索等重新读消息行时读不出，生效的隐藏照常生效，修改和备注不套用。
+
 
 - `/api/chat/messages`：先按本会话隐藏的条数多读几行，排序后套覆盖（去掉隐藏的、插入补录的、改文字、加备注），所以一页还是满的；补录的消息只插在已读到的、完整的那一段时间里，按「已加载条数」翻页不重也不漏。按类型筛选（渐进扫描）时只去掉隐藏的，不插入补录。最后附上撤回原文。
-- `/api/chat/messages/around`：同样多读，窗口大小不变；锚点是补录的消息时，先找它旁边的真实消息定位。锚点本身被隐藏时仍然返回它，带 `localHidden`，内容为空。
+- `/api/chat/messages/around`：同样多读，窗口大小不变；锚点是补录的消息时，先找它旁边的真实消息定位。锚点本身被隐藏时仍然返回它，带 `localHidden`，只留位置和发送者（`id`、`localId`、`serverId`、`type`、时间、`senderUsername`、`isSent`），其余取自这条消息的字段（文字、标题、链接、合并转发的记录、引用、媒体的 md5/文件 id/地址、金额、位置、语音转写、原始文字等）一律清空，本地修改和备注也不带，`renderType` 为 `localHidden`，后面的步骤不会再为它生成媒体地址（`overlay.seal_hidden_anchor`）。
+- 按 server id 在整个账号里找消息的两个界面接口（嵌套聊天记录 `/api/chat/chat_history/resolve`、卡片 `/api/chat/appmsg/resolve`）：找到的那一行在本应用里被隐藏时（对着这一行本身判断，`overlay.is_hidden`），当作没找到（404「Message not found」）。嵌在一条可见消息里的副本照常显示。
+- 不经过聊天接口、但会带出某条聊天消息内容的列表：撤回缓存（`/api/general/revokes`，可批量撤回的候选按会话和 local id、实际撤回按会话和 server id 对应到消息）、服务号消息（`/api/biz/messages`）、通话和撤回提示列表（`/api/insights/calls`、`/revokes`）里，对应的消息只要有生效的隐藏就不列出（`overlay.HiddenIndex`，和搜索一样不看那一行后来有没有变）。服务号消息和两个洞察列表都在 SQL 里先去掉隐藏的行再分页（`overlay.hidden_local_ids_sql`、`insights.records._exclude`），所以偏移、`total`、`hasMore`、`scanned` 和导出（`/api/insights/export` 的 JSON/CSV/XLSX）看到的是同一批可见的行；第一页全是隐藏的时候也会直接给出后面的可见记录，不会原地重复。洞察的 `summary` 汇总数字仍含隐藏的（是总数，不是消息）；服务号工具按 `scanned`（这一页消耗的行数）给下一页偏移，解析不出文章的行也算进去；收藏里的 `originalMessage`（按 server id 找原消息）按读到的那一行判断，隐藏的不带（`overlay.drop_hidden_items`）。等新消息（`/api/standalone-sync/messages/wait`）本来就经消息列表接口取消息，隐藏、修改的规则和列表一样。修改库读不出时这些列表同样 503（收藏是不带原消息）。
 - `/api/chat/search`：隐藏的去掉；改过文字的按新文字判断是否命中；第一页额外加上命中的改过的消息和补录的消息（`localEditHits` 是加了几条）。
 - `/api/chat/sessions`：有本地修改的会话，列表预览按覆盖后的最新一条显示（补录的前面加「[本地补录]」，改过的后面加「[已编辑]」）。
 - 导出：隐藏的不导出；改过的导出新文字；补录的按时间插入；JSON 里带 `localEdit` / `localOnly` / `localNote`，TXT、Excel、HTML 里有可见标记。导出里不含被替换掉的原文。`manifest.json` 的 `localEdits` 和导出任务的提示写明有多少条带本地修改。
+- 年度总结（`/api/wrapped/annual`、`/api/wrapped/annual/cards/{id}`，`wechat_annual_summary` 工具也经它们取数）：卡片在**选取**要展示的单条消息内容时，按那一行本身判断是否有生效的隐藏，跳过隐藏的，选下一条合格的，没有就不给。涉及的出口：卡片 0 峰值日的首/末条文字和「说得最多的一句话」，卡片 1 全年第一/最后一条发出的消息、最早/最晚发出的时刻、深夜时刻，卡片 2 输入法小剧场的短句，卡片 5 的表情包样本（年度 C 位、新表情、回归表情、表情池的图片和所在会话），卡片 6 常用语、气泡和例句，卡片 7 从这些卡片取来的同样字段。从搜索索引选的加 `overlay.hidden_fts_sql`，直接扫消息表的加 `overlay.hidden_local_ids_sql`，都是 SQL 里的一个条件；一边统计全部消息、一边从单条里取东西的扫描（卡片 2 收集短句、卡片 5 收集表情包样本）在取之前用 `overlay.hidden_row_test` 对着源行（库、表、local id）判断。不按文字事后比较：搜索索引去掉了所有空白字符，被隐藏的多行短消息在索引里是一行短句，按文字对不上。修改库读不出时这些条件变成「一条都不选」，`hidden_row_test` 把每一行都当作隐藏：卡片照常返回统计数字，只是没有原文和样本，整页不报错。统计数字（总条数、深夜条数、峰值日条数、字数、键盘统计、表情包总数和活跃天数/时段分布、小黄脸和 Emoji 次数等）仍含隐藏的，和洞察的 `summary` 一致；例外是跟着单条内容走的数：常用语的次数（卡片 0 的「×N 次」、卡片 6 的词频和扫描计数）和卡片 5 按表情包种类算的数（种类数、新表情/回归表情的个数和间隔天数），只数可见的消息，因为它们和选出来的内容是同一次扫描。小黄脸和 Emoji 是固定字表里的符号计数，还原不出消息内容，不过滤。卡片 3（回复速度）、卡片 4（月度好友墙）不读消息内容，只给会话、联系人显示名/头像和计数、时长。缓存：会展示单条消息内容的卡片（0、1、2、5、6、7）的单卡缓存文件名和整页缓存的键都带上隐藏集合的摘要和过滤规则的版本（`overlay.quoting_cache_tag`、`overlay.QUOTING_RULES_VERSION`；没有隐藏时为空，没有可去掉的东西，原来的缓存照常有效），隐藏或恢复一条消息、或者过滤规则改了（改规则时把版本号加一），旧条目都不会再被读出；修改库读不出时既不读也不写这些缓存。没有采用「读出缓存后再过滤」：过滤只能把被隐藏的内容去掉，选不出下一条。每次构建（一张卡片或整页）只在开头读一次隐藏集合（`overlay.hidden_snapshot`，`wrapped/service.py` 的 `_fork_hidden_snapshot` 套在两个构建函数上），这次构建里所有的过滤条件和缓存键都用这一份：构建途中有人隐藏或恢复，缓存条目里的内容仍和它的键对得上，也不会每扫一张表就打开一次修改库。
 
 条目上的字段：`localEdit: {kind, opId, originalContent, editedAt}`（`content` 已是新文字）、`localNote: {opId, text, notedAt}`、`localOnly: true` 和 `localAdd: {opId, addedAt}`、`localConflict`、`localHidden`。
 

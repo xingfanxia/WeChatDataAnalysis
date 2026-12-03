@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
+from ..standalone_sync.archive import ARCHIVE_SUFFIX
 from ..chat_helpers import _decode_sqlite_text, _load_contact_rows, _load_group_nickname_map_from_contact_db, _pick_display_name
 from .scan import CALL_STATUSES, SourceDb, connect_readonly
 from .snapshot import self_username_for
@@ -60,6 +61,21 @@ def _name_scope(q: str, where: list[str], params: list[Any]) -> None:
     params.extend([f"%{text}%"] * 6)
 
 
+def _exclude(exclude: Optional[Iterable[tuple[str, str, int]]], where: list[str], params: list[Any]) -> None:
+    """Leave out events of messages hidden in this app (`local_edits.HiddenIndex.rows`: base stem, table lower,
+    local id) before counting and paging, so offsets, totals and exports all see the same visible rows."""
+
+    keys = sorted(set(exclude or ()))
+    if not keys:
+        return
+    values = []
+    for stem, table, local_id in keys:
+        for db in (stem, stem + ARCHIVE_SUFFIX):  # an archived copy keeps its row's identity
+            values.append("(?, ?, ?)")
+            params.extend([db, table, int(local_id)])
+    where.append(f"(s.db, lower(s.tbl), e.local_id) NOT IN (VALUES {', '.join(values)})")
+
+
 def _time(column: str, since: Optional[int], until: Optional[int], where: list[str], params: list[Any]) -> None:
     if since is not None:
         where.append(f"{column} >= ?")
@@ -82,12 +98,14 @@ def list_calls(
     q: str = "",
     limit: int = 50,
     offset: int = 0,
+    exclude: Optional[Iterable[tuple[str, str, int]]] = None,
 ) -> dict[str, Any]:
     where, params = ["1"], []
     _chat_scope(usernames, where, params)
     _name_scope(q, where, params)
     _time("e.ts", since, until, where, params)
-    base_where, base_params = list(where), list(params)
+    base_where, base_params = list(where), list(params)  # the summary: all calls, hidden ones included
+    _exclude(exclude, where, params)
     if status in CALL_STATUSES:
         where.append("e.status = ?")
         params.append(status)
@@ -155,12 +173,14 @@ def list_revokes(
     q: str = "",
     limit: int = 50,
     offset: int = 0,
+    exclude: Optional[Iterable[tuple[str, str, int]]] = None,
 ) -> dict[str, Any]:
     where, params = ["1"], []
     _chat_scope(usernames, where, params)
     _name_scope(q, where, params)
     _time("e.ts", since, until, where, params)
-    base_where, base_params = list(where), list(params)
+    base_where, base_params = list(where), list(params)  # the summary: all notices, hidden ones included
+    _exclude(exclude, where, params)
     if by in {"me", "others"}:
         where.append("e.by_me = ?")
         params.append(1 if by == "me" else 0)

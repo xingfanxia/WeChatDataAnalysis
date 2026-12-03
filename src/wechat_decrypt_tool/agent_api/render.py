@@ -11,6 +11,7 @@ from __future__ import annotations
 import html
 import math
 import re
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Iterable, Optional
 
 from .registry import message_ref
@@ -25,7 +26,7 @@ SELF_LABEL = "Me"
 _STRUCTURED_DROP = {
     "senderAvatar", "conversationAvatar", "avatar", "thumbUrl", "imageUrl", "emojiUrl", "emojiRemoteUrl",
     "videoUrl", "videoThumbUrl", "voiceUrl", "quoteThumbUrl", "coverUrl", "imageFileId", "videoFileId",
-    "videoThumbFileId", "recordItem", "_rawText",
+    "videoThumbFileId", "recordItem", "_rawText", "_forkRow",
     # Raw message/record XML and packed blobs, wherever they are nested (e.g. a Favorite's originalMessage).
     "rawXml", "raw_xml", "recordXml", "record_xml", "contentXml", "content_xml", "packed_info_data", "packedInfoData",
 }
@@ -91,8 +92,9 @@ def shown_item_text(kind: str, shown: dict[str, str]) -> str:
     """One line for a forwarded item, built only from what the chat window shows (`window_presentation`)."""
 
     render = shown.get("renderType", "")
-    if kind == "file":  # the window shows a file's name only when it renders it as text (it may show a picture)
-        return f"[file: {one_line(shown.get('text', ''), 160)}]" if render == "text" else "[file]"
+    if render == "file":  # the window's file card (every datatype 8 item): the name and the size it prints
+        size = f", {shown['size']}" if shown.get("size") else ""
+        return f"[file: {one_line(shown.get('title', ''), 160)}{size}]"
     if render == "chatHistory":
         return f"[chat history: {one_line(shown.get('title', ''), 120)}]" + (f" {one_line(shown['text'], 300)}" if shown.get("text") else "")
     if render == "link":
@@ -151,6 +153,24 @@ _JS_WHITESPACE = ("\t\n\x0b\x0c\r              "
                   "    　﻿")
 _FRONTEND_CONTROL_RE = re.compile(r"[\u0000-\u0008\u000B\u000C\u000E-\u001F]")
 _FRONTEND_AMP_RE = re.compile(r"&(?!amp;|lt;|gt;|quot;|apos;|#[0-9]+;|#x[0-9a-fA-F]+;)")
+_FRONTEND_CHAR_REF_RE = re.compile(r"&#(?:x([0-9a-fA-F]+)|([0-9]+));")
+
+
+def _xml_char_ref(match: "re.Match[str]") -> str:
+    """chat-history.js replaceInvalidCharRef: a character reference to a character XML does not allow
+    (control characters other than tab, line feed and carriage return; surrogates; U+FFFE, U+FFFF; beyond
+    U+10FFFF) becomes U+FFFD; any other is kept as it is. Over 8 significant digits is beyond U+10FFFF (not
+    parsed further). One character that is not markup, quote or space, and no element name the window or the
+    strict parse reads contains it, so this cannot make, join or rename an element."""
+
+    hex_digits, dec_digits = match.group(1), match.group(2)
+    digits = (hex_digits if hex_digits is not None else dec_digits).lstrip("0") or "0"
+    if len(digits) > 8:
+        return "\ufffd"
+    code = int(digits, 16 if hex_digits is not None else 10)
+    allowed = (code in (0x9, 0xA, 0xD) or 0x20 <= code <= 0xD7FF or 0xE000 <= code <= 0xFFFD
+               or 0x10000 <= code <= 0x10FFFF)
+    return match.group(0) if allowed else "\ufffd"
 
 
 def _js_trim(value: str) -> str:
@@ -272,6 +292,8 @@ def _window_item(node: _Node) -> dict[str, str]:
     fmt = fmt[1:] if fmt.startswith(".") else fmt
     if datatype == "17":
         render = "chatHistory"
+    elif datatype == "8":  # a file is a file card, whatever its format, checksum or URL says
+        render = "file"
     elif datatype == "5" or link:
         render = "link"
     elif datatype == "4" or fmt in _VIDEO_FMTS:
@@ -295,6 +317,8 @@ def _window_item(node: _Node) -> dict[str, str]:
         clean_desc = _js_trim(re.sub("[\u3164\u2800]", "", datadesc))
         clean_title = _js_trim(re.sub("[\u3164\u2800]", "", title))
         content = "" if not clean_desc or (clean_title and clean_desc == clean_title) else _js_trim(datadesc)
+    elif render == "file":
+        title = datatitle
     return {
         "datatype": datatype, "sourcename": text("sourcename"), "sourcetime": text("sourcetime"), "datafmt": datafmt,
         "duration": text("duration"), "datasize": text("datasize"), "fullmd5": fullmd5, "thumbfullmd5": text("thumbfullmd5"),
@@ -313,11 +337,14 @@ def window_items(record_xml: str, limit: int = 200) -> tuple[int, list[dict[str,
 
 
 def window_record(record_xml: str, limit: int = 200) -> tuple[int, list[dict[str, str]], bool]:
-    """(number of listed items, the first `limit`, whether the window shows senders) for a forwarded history.
+    """(number of listed items, the first `limit`, its `isChatRoom` flag) for a forwarded history.
 
-    Follows parseChatHistoryRecord: trimmed input; `&#x20;` -> space; control characters removed; an `&`
-    that starts none of `&amp; &lt; &gt; &quot; &apos; &#N; &#xN;` becomes `&amp;` (inside CDATA too);
-    parsed as XML (a parse error lists nothing: RecordError here). The list is the first `<datalist>` in
+    Follows parseChatHistoryRecord: trimmed input; `&#x20;` -> space; control characters removed; a
+    character reference to a character XML does not allow -> U+FFFD (`_xml_char_ref`); an `&` that starts
+    none of `&amp; &lt; &gt; &quot; &apos; &#N; &#xN;` becomes `&amp;` (inside CDATA too); parsed as XML (a
+    parse error lists nothing: RecordError here). Each step is one regular-expression pass. (Removing a raw
+    control character is upstream's and could join two halves of a broken tag; the strict parse refuses such
+    text, so nothing it shows can be confirmed or opened.) The list is the first `<datalist>` in
     document order (one whose nearest `recorditem` ancestor is the root, if the root is a `recorditem`); its
     direct `dataitem` children (tag compared case-insensitively) are the items; with no list, the root's
     direct `dataitem`s. Each field is the direct child of that name, else the first descendant of that
@@ -329,7 +356,8 @@ def window_record(record_xml: str, limit: int = 200) -> tuple[int, list[dict[str
         raise RecordError("The forwarded chat history is too large to read.")
     if not xml:
         return 0, [], False
-    normalized = _FRONTEND_AMP_RE.sub("&amp;", _FRONTEND_CONTROL_RE.sub("", xml.replace("&#x20;", " ")))
+    normalized = _FRONTEND_CONTROL_RE.sub("", xml.replace("&#x20;", " "))
+    normalized = _FRONTEND_AMP_RE.sub("&amp;", _FRONTEND_CHAR_REF_RE.sub(_xml_char_ref, normalized))
     root = _dom(normalized)
     lists = [el for el in _elements(root) if el.name == "datalist"]
     chosen = next((el for el in lists if _closest_by_tag(el, "recorditem") is root), None) or (lists[0] if lists else None)
@@ -397,25 +425,56 @@ def _video_length(duration: str) -> str:
     return f"{total // 60}:{total % 60:02d}"
 
 
-def window_presentation(w: dict[str, str], is_chat_room: bool) -> dict[str, str]:
+def _js_to_fixed_2(value: float) -> str:
+    """Number.prototype.toFixed(2) for a finite non-negative value below 1e21: the exact binary value
+    rounded to 2 places, a tie going to the larger (Python's own formatting would round a tie to even)."""
+
+    return str(Decimal(value).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
+_WINDOW_FILE_SIZE_RE = re.compile(r"[0-9]{1,15}")
+
+
+def _window_file_size(datasize: str) -> str:
+    """The size the window prints on a file card: the record normaliser keeps `datasize` only when it is 1 to
+    15 ASCII digits and above 0 (`fileSize`), and formatters.js formatFileSize prints it: under 1024 "N B",
+    under 1 MiB "N.NN KB", else "N.NN MB". Anything else prints nothing."""
+
+    if not _WINDOW_FILE_SIZE_RE.fullmatch(datasize) or int(datasize) <= 0:
+        return ""
+    value = int(datasize)
+    if value < 1024:
+        return f"{value} B"
+    if value < 1024 * 1024:
+        return f"{_js_to_fixed_2(value / 1024)} KB"
+    return f"{_js_to_fixed_2(value / 1024 / 1024)} MB"
+
+
+def window_presentation(w: dict[str, str]) -> dict[str, str]:
     """What the chat window shows for one item (ChatHistoryFloatingWindows.vue after the record normaliser).
 
-    - every row: the time; the sender's name only in a group's history (`isChatRoom`);
+    - every row: the time and the sender's name (as WeChat's own history view does, group or not);
     - nested history: its title (else "聊天记录") and up to four non-empty lines of its description;
     - link: its title (else its content, its url, "链接") and its content;
+    - file: the file card's name (its title, else its content, else "文件") and the size it prints
+      (`size`, `_window_file_size`);
     - picture, sticker, video, voice: the media, so only the placeholder here ([图片] [表情] [视频] [语音]),
       plus a video's length as the window prints it (`length`, "m:ss") and a voice message's whole seconds
       (`seconds`), computed by ports of the window's formatters, never the stored text;
-    - anything else (text, files, locations, cards...): its content (the title, else the description).
+    - anything else (text, locations, cards...): its content (the title, else the description).
     Nothing else is returned to an agent; the raw fields stay private for binding and comparison.
     """
 
     render, content = w["renderType"], w["content"]
     shown: dict[str, str] = {"renderType": render, "time": w["sourcetime"]}
-    if is_chat_room and w["sourcename"]:
+    if w["sourcename"]:
         shown["sender"] = w["sourcename"]
     placeholder = _MEDIA_PLACEHOLDERS.get(render)
-    if render == "chatHistory":
+    if render == "file":
+        shown["title"] = w["title"] or content or "文件"
+        if _window_file_size(w["datasize"]):
+            shown["size"] = _window_file_size(w["datasize"])
+    elif render == "chatHistory":
         shown["title"] = w["title"] or "聊天记录"
         shown["text"] = "\n".join([line for line in (_js_trim(x) for x in re.split(r"\r?\n", _js_trim(content))) if line][:4])
     elif render == "link":
@@ -438,7 +497,7 @@ def project_displayed_record(record_xml: str, limit: int = 200) -> tuple[int, li
     `shown`: what the window shows for it (`window_presentation`), the only thing returned to an agent.
     RecordError when the window would list nothing or is ambiguous."""
 
-    count, listed, is_chat_room = window_record(record_xml, limit)
+    count, listed, _is_chat_room = window_record(record_xml, limit)
     items = []
     for w in listed:
         item: dict[str, Any] = _record_item({
@@ -447,7 +506,7 @@ def project_displayed_record(record_xml: str, limit: int = 200) -> tuple[int, li
             "fullmd5": w["fullmd5"], "thumbfullmd5": w["thumbfullmd5"], "md5": w["md5"], "fromnewmsgid": w["fromnewmsgid"],
             "srcMsgCreateTime": w["srcMsgCreateTime"],
         })
-        item["shown"] = window_presentation(w, is_chat_room)
+        item["shown"] = window_presentation(w)
         items.append(item)
     return count, items
 

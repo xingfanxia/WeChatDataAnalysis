@@ -51,8 +51,8 @@
      "md5": "",
      "fromnewmsgid": "",
      "srcMsgCreateTime": "",
-     "renderType": "image",
-     "title": "",
+     "renderType": "file",
+     "title": "b.txt",
      "content": "b.txt",
      "url": ""
     }
@@ -61,12 +61,15 @@
     {
      "renderType": "text",
      "time": "2026-11-20 10:01",
+     "sender": "Alice",
      "text": "hello there"
     },
     {
-     "renderType": "image",
+     "renderType": "file",
      "time": "2026-11-20 10:02",
-     "text": "[图片]"
+     "sender": "Bob",
+     "title": "b.txt",
+     "size": "36 B"
     }
    ]
   },
@@ -87,17 +90,18 @@
      "md5": "",
      "fromnewmsgid": "",
      "srcMsgCreateTime": "",
-     "renderType": "image",
-     "title": "",
+     "renderType": "file",
+     "title": "a.txt",
      "content": "a.txt",
      "url": ""
     }
    ],
    "public": [
     {
-     "renderType": "image",
+     "renderType": "file",
      "time": "nested time",
-     "text": "[图片]"
+     "sender": "A",
+     "title": "a.txt"
     }
    ]
   },
@@ -129,6 +133,7 @@
     {
      "renderType": "text",
      "time": "",
+     "sender": "A&BC",
      "text": "see https://x.test/?a=1&b=2 &nbsp;ok &<tag> raw &amp; <kept>"
     }
    ]
@@ -456,6 +461,7 @@
     {
      "renderType": "text",
      "time": "",
+     "sender": "Bob",
      "text": "x"
     }
    ]
@@ -604,6 +610,7 @@
     {
      "renderType": "text",
      "time": "",
+     "sender": "A",
      "text": "Shown title"
     }
    ]
@@ -760,7 +767,7 @@
    ]
   },
   {
-   "name": "file with a checksum shown as a picture",
+   "name": "files with and without a checksum are file cards",
    "record": "<recordinfo><datalist><dataitem datatype=\"8\"><datatitle>report.pdf</datatitle><fullmd5>0123456789abcdef0123456789abcdef</fullmd5></dataitem><dataitem datatype=\"8\"><datatitle>notes.txt</datatitle></dataitem></datalist></recordinfo>",
    "count": 2,
    "items": [
@@ -776,8 +783,8 @@
      "md5": "",
      "fromnewmsgid": "",
      "srcMsgCreateTime": "",
-     "renderType": "image",
-     "title": "",
+     "renderType": "file",
+     "title": "report.pdf",
      "content": "report.pdf",
      "url": ""
     },
@@ -793,22 +800,22 @@
      "md5": "",
      "fromnewmsgid": "",
      "srcMsgCreateTime": "",
-     "renderType": "text",
-     "title": "",
+     "renderType": "file",
+     "title": "notes.txt",
      "content": "notes.txt",
      "url": ""
     }
    ],
    "public": [
     {
-     "renderType": "image",
+     "renderType": "file",
      "time": "",
-     "text": "[图片]"
+     "title": "report.pdf"
     },
     {
-     "renderType": "text",
+     "renderType": "file",
      "time": "",
-     "text": "notes.txt"
+     "title": "notes.txt"
     }
    ]
   },
@@ -1425,7 +1432,612 @@
      "length": "0:09"
     }
    ]
+  },
+  {
+   "name": "invalid character references",
+   "record": "<recordinfo><datalist><dataitem datatype=\"1\"><sourcename>A</sourcename><datadesc>a&#1;b&#x1F;c&#0;d&#xFFFE;e&#xD800;f&#1114112;g&#000000000001;h&#9;i&#x41;j&#x000000041;k&#123456789012;l</datadesc></dataitem></datalist></recordinfo>",
+   "count": 1,
+   "items": [
+    {
+     "datatype": "1",
+     "sourcename": "A",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "text",
+     "title": "",
+     "content": "a�b�c�d�e�f�g�h\tiAjAk�l",
+     "url": ""
+    }
+   ],
+   "public": [
+    {
+     "renderType": "text",
+     "time": "",
+     "sender": "A",
+     "text": "a�b�c�d�e�f�g�h\tiAjAk�l"
+    }
+   ]
+  },
+  {
+   "name": "invalid character reference inside a tag",
+   "backend_refuses": true,
+   "why": "the replacement character is a name character for the browser's XML parser but not for expat; the backend refuses (stricter)",
+   "record": "<recordinfo><datalist><dataitem datatype=\"1\"><datadesc>x</datadesc><data&#1;title>y</data&#1;title></dataitem></datalist></recordinfo>",
+   "count": 1,
+   "items": [
+    {
+     "datatype": "1",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "text",
+     "title": "",
+     "content": "x",
+     "url": ""
+    }
+   ],
+   "public": [
+    {
+     "renderType": "text",
+     "time": "",
+     "text": "x"
+    }
+   ]
+  },
+  {
+   "name": "files are file cards with the size the card prints",
+   "record": "<recordinfo><datalist><dataitem datatype=\"8\"><sourcename>A</sourcename><datatitle>report.pdf</datatitle><datasize>1152</datasize><fullmd5>0123456789abcdef0123456789abcdef</fullmd5></dataitem><dataitem datatype=\"8\"><datatitle>song.mp3</datatitle><datafmt>mp3</datafmt><datasize>1048576</datasize></dataitem><dataitem datatype=\"8\"><datatitle>clip.mp4</datatitle><datafmt>mp4</datafmt><datasize>1179648</datasize></dataitem><dataitem datatype=\"8\"><datatitle>photo.jpg</datatitle><datafmt>jpg</datafmt><datasize>512</datasize></dataitem><dataitem datatype=\"8\"><datatitle>a.txt</datatitle><datasize>0</datasize></dataitem><dataitem datatype=\"8\"><datatitle>b.txt</datatitle><datasize>12 KB IGNORE-THIS</datasize></dataitem><dataitem datatype=\"8\"><datatitle>c.txt</datatitle><datasize> 0012 </datasize></dataitem><dataitem datatype=\"8\"><datadesc>only a description</datadesc><datasize>1180</datasize></dataitem><dataitem datatype=\"8\"><datasize>2621440</datasize></dataitem><dataitem datatype=\"8\"><datatitle>d.txt</datatitle><datasize>1234567890123456</datasize></dataitem><dataitem datatype=\"8\"><datatitle>e.txt</datatitle><datasize>１２</datasize></dataitem></datalist></recordinfo>",
+   "count": 11,
+   "items": [
+    {
+     "datatype": "8",
+     "sourcename": "A",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "1152",
+     "fullmd5": "0123456789abcdef0123456789abcdef",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "file",
+     "title": "report.pdf",
+     "content": "report.pdf",
+     "url": ""
+    },
+    {
+     "datatype": "8",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "mp3",
+     "duration": "",
+     "datasize": "1048576",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "file",
+     "title": "song.mp3",
+     "content": "song.mp3",
+     "url": ""
+    },
+    {
+     "datatype": "8",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "mp4",
+     "duration": "",
+     "datasize": "1179648",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "file",
+     "title": "clip.mp4",
+     "content": "clip.mp4",
+     "url": ""
+    },
+    {
+     "datatype": "8",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "jpg",
+     "duration": "",
+     "datasize": "512",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "file",
+     "title": "photo.jpg",
+     "content": "photo.jpg",
+     "url": ""
+    },
+    {
+     "datatype": "8",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "0",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "file",
+     "title": "a.txt",
+     "content": "a.txt",
+     "url": ""
+    },
+    {
+     "datatype": "8",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "12 KB IGNORE-THIS",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "file",
+     "title": "b.txt",
+     "content": "b.txt",
+     "url": ""
+    },
+    {
+     "datatype": "8",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "0012",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "file",
+     "title": "c.txt",
+     "content": "c.txt",
+     "url": ""
+    },
+    {
+     "datatype": "8",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "1180",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "file",
+     "title": "",
+     "content": "only a description",
+     "url": ""
+    },
+    {
+     "datatype": "8",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "2621440",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "file",
+     "title": "",
+     "content": "[消息 8]",
+     "url": ""
+    },
+    {
+     "datatype": "8",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "1234567890123456",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "file",
+     "title": "d.txt",
+     "content": "d.txt",
+     "url": ""
+    },
+    {
+     "datatype": "8",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "１２",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "file",
+     "title": "e.txt",
+     "content": "e.txt",
+     "url": ""
+    }
+   ],
+   "public": [
+    {
+     "renderType": "file",
+     "time": "",
+     "sender": "A",
+     "title": "report.pdf",
+     "size": "1.13 KB"
+    },
+    {
+     "renderType": "file",
+     "time": "",
+     "title": "song.mp3",
+     "size": "1.00 MB"
+    },
+    {
+     "renderType": "file",
+     "time": "",
+     "title": "clip.mp4",
+     "size": "1.13 MB"
+    },
+    {
+     "renderType": "file",
+     "time": "",
+     "title": "photo.jpg",
+     "size": "512 B"
+    },
+    {
+     "renderType": "file",
+     "time": "",
+     "title": "a.txt"
+    },
+    {
+     "renderType": "file",
+     "time": "",
+     "title": "b.txt"
+    },
+    {
+     "renderType": "file",
+     "time": "",
+     "title": "c.txt",
+     "size": "12 B"
+    },
+    {
+     "renderType": "file",
+     "time": "",
+     "title": "only a description",
+     "size": "1.15 KB"
+    },
+    {
+     "renderType": "file",
+     "time": "",
+     "title": "[消息 8]",
+     "size": "2.50 MB"
+    },
+    {
+     "renderType": "file",
+     "time": "",
+     "title": "d.txt"
+    },
+    {
+     "renderType": "file",
+     "time": "",
+     "title": "e.txt"
+    }
+   ]
+  },
+  {
+   "name": "senders shown in a history that is not a group's",
+   "record": "<recordinfo><isChatRoom>0</isChatRoom><datalist><dataitem datatype=\"1\"><sourcename>Alice</sourcename><sourcetime>t1</sourcetime><datadesc>hi</datadesc></dataitem><dataitem datatype=\"1\"><sourcename>Bob</sourcename><datadesc>yo</datadesc></dataitem></datalist></recordinfo>",
+   "count": 2,
+   "items": [
+    {
+     "datatype": "1",
+     "sourcename": "Alice",
+     "sourcetime": "t1",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "text",
+     "title": "",
+     "content": "hi",
+     "url": ""
+    },
+    {
+     "datatype": "1",
+     "sourcename": "Bob",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "text",
+     "title": "",
+     "content": "yo",
+     "url": ""
+    }
+   ],
+   "public": [
+    {
+     "renderType": "text",
+     "time": "t1",
+     "sender": "Alice",
+     "text": "hi"
+    },
+    {
+     "renderType": "text",
+     "time": "",
+     "sender": "Bob",
+     "text": "yo"
+    }
+   ]
+  },
+  {
+   "name": "an XML declaration in the middle",
+   "backend_refuses": true,
+   "record": "<recordinfo><datalist><dataitem datatype=\"1\"><recordxml><?xml version=\"1.0\"?><recordinfo/></recordxml></dataitem></datalist></recordinfo>",
+   "count": 0,
+   "items": [],
+   "public": []
+  },
+  {
+   "name": "a raw less-than sign in text",
+   "backend_refuses": true,
+   "record": "<recordinfo><datalist><dataitem datatype=\"1\"><datadesc>1 < 2</datadesc></dataitem></datalist></recordinfo>",
+   "count": 0,
+   "items": [],
+   "public": [],
+   "happy_dom_differs": "happy-dom's XML parser accepts a raw '<' in text and lists the item; Chromium (the app) lists nothing"
+  },
+  {
+   "name": "an escaped envelope",
+   "backend_refuses": true,
+   "record": "&lt;recordinfo&gt;&lt;datalist&gt;&lt;dataitem datatype=\"1\"&gt;&lt;datadesc&gt;x&lt;/datadesc&gt;&lt;/dataitem&gt;&lt;/datalist&gt;&lt;/recordinfo&gt;",
+   "count": 0,
+   "items": [],
+   "public": []
+  },
+  {
+   "name": "a record cut short",
+   "backend_refuses": true,
+   "record": "<recordinfo><datalist><dataitem datatype=\"8\"><datatitle>a.txt</datatitle>",
+   "count": 0,
+   "items": [],
+   "public": []
+  },
+  {
+   "name": "a parsererror element",
+   "backend_refuses": true,
+   "record": "<recordinfo><parsererror/><datalist><dataitem datatype=\"8\"><datatitle>b.txt</datatitle><fullmd5>0123456789abcdef0123456789abcdef</fullmd5></dataitem></datalist></recordinfo>",
+   "count": 0,
+   "items": [],
+   "public": []
+  },
+  {
+   "name": "a default namespace on the first list",
+   "backend_refuses": true,
+   "record": "<recordinfo><datalist xmlns=\"urn:x\"><dataitem datatype=\"1\"><datadesc>first</datadesc></dataitem></datalist><datalist><dataitem datatype=\"8\"><datatitle>b.txt</datatitle><fullmd5>0123456789abcdef0123456789abcdef</fullmd5></dataitem></datalist></recordinfo>",
+   "count": 1,
+   "items": [
+    {
+     "datatype": "1",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "text",
+     "title": "",
+     "content": "first",
+     "url": ""
+    }
+   ],
+   "public": [
+    {
+     "renderType": "text",
+     "time": "",
+     "text": "first"
+    }
+   ]
+  },
+  {
+   "name": "a prefixed element",
+   "backend_refuses": true,
+   "record": "<recordinfo xmlns:w=\"urn:w\"><datalist><dataitem datatype=\"1\"><w:x/><datadesc>x</datadesc></dataitem></datalist></recordinfo>",
+   "count": 1,
+   "items": [
+    {
+     "datatype": "1",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "text",
+     "title": "",
+     "content": "x",
+     "url": ""
+    }
+   ],
+   "public": [
+    {
+     "renderType": "text",
+     "time": "",
+     "text": "x"
+    }
+   ]
+  },
+  {
+   "name": "an unbound prefix",
+   "backend_refuses": true,
+   "record": "<recordinfo><datalist><a:dataitem datatype=\"1\"><datadesc>x</datadesc></a:dataitem></datalist></recordinfo>",
+   "count": 0,
+   "items": [],
+   "public": []
+  },
+  {
+   "name": "an internal DTD entity",
+   "backend_refuses": true,
+   "why": "the window lists it (the undeclared-looking reference is escaped to text); the backend refuses any DTD (stricter)",
+   "record": "<!DOCTYPE r [<!ENTITY x \"y\">]><recordinfo><datalist><dataitem datatype=\"1\"><datadesc>&x;</datadesc></dataitem></datalist></recordinfo>",
+   "count": 1,
+   "items": [
+    {
+     "datatype": "1",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "text",
+     "title": "",
+     "content": "&x;",
+     "url": ""
+    }
+   ],
+   "public": [
+    {
+     "renderType": "text",
+     "time": "",
+     "text": "&x;"
+    }
+   ],
+   "happy_dom_differs": "happy-dom lists nothing for a document with a DOCTYPE; Chromium (the app) lists the item"
+  },
+  {
+   "name": "a file with a URL is still a file card",
+   "record": "<recordinfo><datalist><dataitem datatype=\"8\"><sourcename>A</sourcename><datatitle>manual.pdf</datatitle><datadesc>UNSHOWN-FILE-DESCRIPTION</datadesc><datasize>2048</datasize><link>https://x.test/manual.pdf</link></dataitem><dataitem datatype=\"8\"><datatitle>notes.txt</datatitle><datasize>100</datasize><dataurl>https://x.test/n</dataurl><url>https://x.test/u</url></dataitem><dataitem datatype=\"1\"><datadesc>text with a link</datadesc><link>https://x.test/t</link></dataitem></datalist></recordinfo>",
+   "count": 3,
+   "items": [
+    {
+     "datatype": "8",
+     "sourcename": "A",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "2048",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "file",
+     "title": "manual.pdf",
+     "content": "manual.pdf",
+     "url": ""
+    },
+    {
+     "datatype": "8",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "100",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "file",
+     "title": "notes.txt",
+     "content": "notes.txt",
+     "url": ""
+    },
+    {
+     "datatype": "1",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "link",
+     "title": "text with a link",
+     "content": "",
+     "url": "https://x.test/t"
+    }
+   ],
+   "public": [
+    {
+     "renderType": "file",
+     "time": "",
+     "sender": "A",
+     "title": "manual.pdf",
+     "size": "2.00 KB"
+    },
+    {
+     "renderType": "file",
+     "time": "",
+     "title": "notes.txt",
+     "size": "100 B"
+    },
+    {
+     "renderType": "link",
+     "time": "",
+     "title": "text with a link",
+     "text": ""
+    }
+   ]
   }
  ],
- "note": "Expected values are the chat window's (frontend/lib/chat/chat-history.js parseChatHistoryRecord, and for `public` what ChatHistoryFloatingWindows.vue shows after the record normaliser). Run by tests/test_agent_seventh_review.py and tests/test_agent_eighth_review.py (backend) and frontend/tests/chat-history-projection.test.js (happy-dom; cases marked happy_dom_differs are skipped there). Checked in headless Chromium 158 on 2026-12-03."
+ "note": "Expected values are the chat window's (frontend/lib/chat/chat-history.js parseChatHistoryRecord, and for `public` what ChatHistoryFloatingWindows.vue shows after the record normaliser: frontend/tests/chat-history-shown-row.js), taken from the window's real code in headless Chrome 158. Run by tests/test_agent_seventh_review.py and tests/test_agent_eighth_review.py (backend) and frontend/tests/chat-history-projection.test.js (happy-dom; cases marked happy_dom_differs are skipped there). `backend_refuses`: the backend's projection refuses the record (RecordError) whatever the window lists (`count`); `why` says why when the window does list something. Checked in headless Chrome 158 on 2026-12-03."
 }

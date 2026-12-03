@@ -7,6 +7,7 @@ import re
 import sqlite3
 import time
 from collections import Counter
+from ... import local_edits as fork_local_edits  # fork: hidden messages are never quoted
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
@@ -279,6 +280,7 @@ def compute_keyboard_stats(
     sampled_messages = 0
     used_index = False
     typed_phrase_seen = set(typed_phrase_pool or ()) if typed_phrase_pool is not None else None
+    fork_hidden = fork_local_edits.hidden_row_test(account_dir)  # fork: a hidden message is never a typed phrase
 
     # 优先使用搜索索引（更快）
     index_path = get_chat_search_index_db_path(account_dir)
@@ -306,7 +308,7 @@ def compute_keyboard_stats(
                     "AND sender_username = ?"
                 )
 
-                sql = f"SELECT \"text\" FROM message_fts WHERE {where}"
+                sql = f"SELECT \"text\", db_stem, table_name, local_id FROM message_fts WHERE {where}"  # fork: + row
                 try:
                     cur = conn.execute(sql, (start_ts, end_ts, my_username))
                     used_index = True
@@ -315,7 +317,8 @@ def compute_keyboard_stats(
                         if not txt:
                             continue
                         total_messages += 1
-                        _collect_typed_phrase(txt, pool=typed_phrase_pool, seen=typed_phrase_seen)
+                        if not fork_hidden(row[1], row[2], row[3]):  # fork
+                            _collect_typed_phrase(txt, pool=typed_phrase_pool, seen=typed_phrase_seen)
 
                         if sample_rate >= 1.0:
                             do_sample = True
@@ -389,7 +392,7 @@ def compute_keyboard_stats(
                 for table in tables:
                     qt = _quote_ident(table)
                     sql = (
-                        "SELECT real_sender_id, message_content, compress_content "
+                        "SELECT real_sender_id, message_content, compress_content, local_id "  # fork: + local_id
                         f"FROM {qt} "
                         "WHERE local_type = 1 "
                         f"  AND {ts_expr} >= ? AND {ts_expr} < ?"
@@ -416,7 +419,8 @@ def compute_keyboard_stats(
                         if not txt:
                             continue
                         total_messages += 1
-                        _collect_typed_phrase(txt, pool=typed_phrase_pool, seen=typed_phrase_seen)
+                        if not fork_hidden(db_path, table, r["local_id"]):  # fork
+                            _collect_typed_phrase(txt, pool=typed_phrase_pool, seen=typed_phrase_seen)
                         if sample_rate >= 1.0:
                             do_sample = True
                         elif sample_rate <= 0.0:
@@ -739,6 +743,7 @@ def sample_typed_phrases(
             "AND sender_username = ? "
             # 索引把文本按字用空格分词存储（'在 吗'），长度过滤要先去掉空格
             "AND LENGTH(REPLACE(CAST(\"text\" AS TEXT), ' ', '')) BETWEEN 2 AND 8 "
+            f"{fork_local_edits.hidden_fts_sql(account_dir)} "  # fork: hidden messages are never a typed phrase
             "LIMIT 4000"
         )
         seen: set[str] = set()
