@@ -3634,6 +3634,7 @@ def _append_full_messages_from_rows(
                 "from": from_name,
                 "fromUsername": from_username,
                 "recordItem": fork_stored_record.record_item_for_window(r, render_type, record_item),  # fork: the stored record document
+                "_forkRow": fork_local_edits.captured_row(r),  # fork: what hide/edit decisions are made on
                 "imageMd5": image_md5,
                 "imageFileId": image_file_id,
                 "imageGroupType": image_group_type,
@@ -5783,6 +5784,7 @@ def _collect_chat_messages(
                         "from": from_name,
                         "fromUsername": from_username,
                         "recordItem": fork_stored_record.record_item_for_window(r, render_type, record_item),  # fork: the stored record document
+                        "_forkRow": fork_local_edits.captured_row(r),  # fork: what hide/edit decisions are made on
                         "imageMd5": image_md5,
                         "imageFileId": image_file_id,
                         "imageGroupType": image_group_type,
@@ -7184,6 +7186,7 @@ def list_chat_messages(
                         "from": from_name,
                         "fromUsername": from_username,
                         "recordItem": fork_stored_record.record_item_for_window(r, render_type, record_item),  # fork: the stored record document
+                        "_forkRow": fork_local_edits.captured_row(r),  # fork: what hide/edit decisions are made on
                         "imageMd5": image_md5,
                         "imageFileId": image_file_id,
                         "emojiMd5": emoji_md5,
@@ -9139,7 +9142,7 @@ async def resolve_nested_chat_history(
 
                 if row is None:
                     continue
-                if fork_local_edits.is_hidden(account_dir, db_path, table_name, int(row["local_id"] or 0)):  # fork: hidden in this app
+                if fork_local_edits.is_hidden(account_dir, db_path, table_name, row):  # fork: hidden in this app (this very row)
                     continue
 
                 found_appmsg = True
@@ -9249,7 +9252,7 @@ async def resolve_app_message(
 
                 if row is None:
                     continue
-                if fork_local_edits.is_hidden(account_dir, db_path, table_name, int(row["local_id"] or 0)):  # fork: hidden in this app
+                if fork_local_edits.is_hidden(account_dir, db_path, table_name, row):  # fork: hidden in this app (this very row)
                     continue
 
                 found_appmsg = True

@@ -18,6 +18,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
+from fastapi import HTTPException
+
 FILE_NAME = "local_edits.db"
 LOCAL_STEM = "local"  # db_stem of locally added messages (ids are `local:<op id>`)
 KINDS = ("edit", "hide", "note", "add")
@@ -90,34 +92,54 @@ def target_key(op: dict[str, Any]) -> tuple[str, str, int]:
     return (str(op["db_stem"]), str(op["table_name"]).lower(), int(op["local_id"]))
 
 
+class StoreUnreadable(HTTPException):
+    """The store exists but cannot be read (locked, damaged, I/O error): which messages are hidden is unknown.
+
+    An HTTP 503 when it reaches a route: a page or tool gets no messages rather than possibly hidden ones."""
+
+    def __init__(self) -> None:
+        super().__init__(status_code=503, detail="The local edits store cannot be read, so which messages are hidden is unknown; try again.")
+
+
+def _no_table(exc: sqlite3.Error) -> bool:
+    return isinstance(exc, sqlite3.OperationalError) and "no such table" in str(exc).lower()
+
+
 def active_ops(account_dir: Path, *, username: Optional[str] = None) -> list[dict[str, Any]]:
-    with _connect(account_dir, write=False) as conn:
-        if conn is None:
-            return []
-        try:
+    """Active operations. No store file, or a store without its table yet, is "no operations"; a store that
+    cannot be read raises StoreUnreadable (callers must not treat that as "nothing is hidden")."""
+
+    try:
+        with _connect(account_dir, write=False) as conn:
+            if conn is None:
+                return []
             if username is None:
                 rows = conn.execute("SELECT * FROM local_edit_ops WHERE undone_at IS NULL ORDER BY id").fetchall()
             else:
                 rows = conn.execute(
                     "SELECT * FROM local_edit_ops WHERE username = ? AND undone_at IS NULL ORDER BY id", (username,)
                 ).fetchall()
-        except sqlite3.OperationalError:  # file exists but has no table yet
+            return [_op_dict(r) for r in rows]
+    except sqlite3.Error as exc:
+        if _no_table(exc):  # file exists but has no table yet
             return []
-        return [_op_dict(r) for r in rows]
+        raise StoreUnreadable() from exc
 
 
 def all_ops(account_dir: Path, *, username: Optional[str] = None) -> list[dict[str, Any]]:
-    with _connect(account_dir, write=False) as conn:
-        if conn is None:
-            return []
-        try:
+    try:
+        with _connect(account_dir, write=False) as conn:
+            if conn is None:
+                return []
             if username is None:
                 rows = conn.execute("SELECT * FROM local_edit_ops ORDER BY id").fetchall()
             else:
                 rows = conn.execute("SELECT * FROM local_edit_ops WHERE username = ? ORDER BY id", (username,)).fetchall()
-        except sqlite3.OperationalError:
+            return [_op_dict(r) for r in rows]
+    except sqlite3.Error as exc:
+        if _no_table(exc):
             return []
-        return [_op_dict(r) for r in rows]
+        raise StoreUnreadable() from exc
 
 
 def get_op(account_dir: Path, op_id: int) -> Optional[dict[str, Any]]:

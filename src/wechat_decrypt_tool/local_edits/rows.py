@@ -89,6 +89,62 @@ def _hash_values(pairs: Iterable[tuple[str, str, Any]]) -> str:
     return digest.hexdigest()
 
 
+class RowUnreadable(RuntimeError):
+    """The row's database could not be read (locked, damaged, I/O error), which is not the same as absent."""
+
+
+def _cell_bytes(value: Any) -> bytes:
+    """A cell as bytes, whatever Python type the reader gave it (a TEXT cell arrives as str or, with
+    text_factory=bytes, as bytes; the same text gives the same bytes)."""
+
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return bytes(value)
+    if value is None:
+        return b""
+    return str(value).encode("utf-8", "surrogatepass")
+
+
+def content_fingerprint(server_id: Any, create_time: Any, cells: dict[str, Any]) -> str:
+    """`<server_id>:<create_time>:<sha256 of the content columns>` of one row's values.
+
+    The content columns are the ones an operation binds to (CONTENT_COLUMNS). Storage classes are not part of
+    it, so two rows that differ only in a cell's storage class have the same fingerprint: a hide then still
+    applies (conservative), where the full typed `content_hash` would call it changed.
+    """
+
+    digest = hashlib.sha256()
+    lower = {str(k).lower(): v for k, v in cells.items()}
+    for name in CONTENT_COLUMNS:
+        for part in (name.encode("ascii"), _cell_bytes(lower.get(name))):
+            digest.update(len(part).to_bytes(8, "big"))
+            digest.update(part)
+    return f"{int(server_id or 0)}:{int(create_time or 0)}:{digest.hexdigest()}"
+
+
+def captured_row(row: Any) -> str:
+    """The fingerprint of a row exactly as a chat route read it (sqlite3.Row or dict), so that what is
+    decided about it (hidden, edited) is decided about these bytes, not about a later read of the file."""
+
+    def cell(name: str) -> Any:
+        try:
+            return row[name]
+        except (KeyError, IndexError):
+            return None
+
+    return content_fingerprint(cell("server_id"), cell("create_time"), {c: cell(c) for c in CONTENT_COLUMNS})
+
+
+def before_fingerprint(op: dict[str, Any]) -> str:
+    """The fingerprint of the row an operation was made on (its stored before-image, `before["row"]`)."""
+
+    cells: dict[str, Any] = {}
+    image = (op.get("before") or {}).get("row") or {}
+    for name, cell in (image.items() if isinstance(image, dict) else ()):
+        if isinstance(cell, dict):
+            cells[str(name)] = bytes.fromhex(cell["hex"]) if "hex" in cell else cell.get("v")
+    return content_fingerprint(op.get("server_id"), op.get("create_time"), cells)
+
+
 @dataclass
 class MessageRow:
     message_id: str  # id as found now (may be the archive copy)
@@ -185,10 +241,18 @@ def _actual_table(conn: sqlite3.Connection, table: str) -> Optional[str]:
     return None
 
 
-def _read_from(path: Path, table: str, local_id: int, account_dir: Path) -> Optional[MessageRow]:
+def _read_from(path: Path, table: str, local_id: int, account_dir: Path, *, strict: bool = False) -> Optional[MessageRow]:
+    """The row, or None when the file, table or row does not exist. A read error is also None, unless
+    `strict`: then it raises RowUnreadable (the caller must not take "unreadable" for "gone")."""
+
     if not path.is_file():
         return None
-    conn = _open_ro(path)
+    try:
+        conn = _open_ro(path)
+    except sqlite3.Error as exc:
+        if strict:
+            raise RowUnreadable("the message database cannot be read") from exc
+        raise
     try:
         actual = _actual_table(conn, table)
         if not actual:
@@ -227,7 +291,9 @@ def _read_from(path: Path, table: str, local_id: int, account_dir: Path) -> Opti
             table=actual, local_id=int(local_id), columns=columns, sender_username=sender, is_sent=is_sent,
             db_path=path,
         )
-    except sqlite3.Error:
+    except sqlite3.Error as exc:
+        if strict:
+            raise RowUnreadable("the message database cannot be read") from exc
         return None
     finally:
         conn.close()
@@ -295,6 +361,7 @@ def render_rows(account_dir: Path, username: str, rows: list[MessageRow]) -> lis
         except Exception:
             merged = []
         item = merged[0] if merged else {"id": row.message_id, "renderType": "text", "content": "", "type": row.local_type}
+        item.pop("_forkRow", None)
         if row.is_sent:
             item["isSent"] = True
             item["senderUsername"] = self_username or item.get("senderUsername") or ""
@@ -303,6 +370,6 @@ def render_rows(account_dir: Path, username: str, rows: list[MessageRow]) -> lis
 
 
 __all__ = [
-    "BadMessageId", "MessageRow", "base_stem", "chat_table", "item_key", "parse_message_id", "read_row", "read_rows",
-    "render_rows",
+    "BadMessageId", "MessageRow", "RowUnreadable", "base_stem", "before_fingerprint", "captured_row", "chat_table",
+    "content_fingerprint", "item_key", "parse_message_id", "read_row", "read_rows", "render_rows",
 ]

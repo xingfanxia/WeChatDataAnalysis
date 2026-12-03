@@ -86,11 +86,16 @@
 
 ### 读接口在哪里套上覆盖
 
-都是 `routers/chat.py` 和 `chat_export_service.py` 里一两行的调用，覆盖逻辑全在 `local_edits/overlay.py`：
+都是 `routers/chat.py` 和 `chat_export_service.py` 里一两行的调用，覆盖逻辑全在 `local_edits/overlay.py`。
+
+**按返回的那一行判断**：聊天接口读出一行时记下它的标识和内容列（`local_type`、`message_content`、`compress_content`）的指纹（条目上的私有字段 `_forkRow`，`rows.captured_row`，返回前去掉）。这一条是否隐藏、修改和备注是否生效，都对着这个指纹和操作当时记下的那一行比（`overlay.resolve_captured`），不再按路径重新打开数据库读一遍。所以同步在两次读取之间替换数据库文件（`os.replace`）或改写这一行时，被判断的就是返回的那一份。比较不看 SQLite 的存储类：内容相同、只有存储类变了时隐藏照常生效（宁可多藏）。微信真的把这一行换成了别的内容、而返回的正是新内容时，隐藏不再适用，按冲突显示。搜索结果、语义搜索的句子和导出的文字不是从被检查的那一行读出的，只要有生效的隐藏就不显示，即使那一行后来变了。
+
+**读不出不等于没有**：没有修改库，或库里还没有表，当作没有任何修改；修改库存在却读不出（被锁、损坏、读错误）时，聊天接口返回 503，不当作「没有隐藏」放出内容；按 server id 找消息的两个接口把这时找到的行当作没找到。为搜索等重新读消息行时读不出，生效的隐藏照常生效，修改和备注不套用。
+
 
 - `/api/chat/messages`：先按本会话隐藏的条数多读几行，排序后套覆盖（去掉隐藏的、插入补录的、改文字、加备注），所以一页还是满的；补录的消息只插在已读到的、完整的那一段时间里，按「已加载条数」翻页不重也不漏。按类型筛选（渐进扫描）时只去掉隐藏的，不插入补录。最后附上撤回原文。
 - `/api/chat/messages/around`：同样多读，窗口大小不变；锚点是补录的消息时，先找它旁边的真实消息定位。锚点本身被隐藏时仍然返回它，带 `localHidden`，只留位置和发送者（`id`、`localId`、`serverId`、`type`、时间、`senderUsername`、`isSent`），其余取自这条消息的字段（文字、标题、链接、合并转发的记录、引用、媒体的 md5/文件 id/地址、金额、位置、语音转写、原始文字等）一律清空，本地修改和备注也不带，`renderType` 为 `localHidden`，后面的步骤不会再为它生成媒体地址（`overlay.seal_hidden_anchor`）。
-- 按 server id 在整个账号里找消息的两个界面接口（嵌套聊天记录 `/api/chat/chat_history/resolve`、卡片 `/api/chat/appmsg/resolve`）：找到的那一行在本应用里被隐藏时，当作没找到（404「Message not found」）。嵌在一条可见消息里的副本照常显示。
+- 按 server id 在整个账号里找消息的两个界面接口（嵌套聊天记录 `/api/chat/chat_history/resolve`、卡片 `/api/chat/appmsg/resolve`）：找到的那一行在本应用里被隐藏时（对着这一行本身判断，`overlay.is_hidden`），当作没找到（404「Message not found」）。嵌在一条可见消息里的副本照常显示。
 - `/api/chat/search`：隐藏的去掉；改过文字的按新文字判断是否命中；第一页额外加上命中的改过的消息和补录的消息（`localEditHits` 是加了几条）。
 - `/api/chat/sessions`：有本地修改的会话，列表预览按覆盖后的最新一条显示（补录的前面加「[本地补录]」，改过的后面加「[已编辑]」）。
 - 导出：隐藏的不导出；改过的导出新文字；补录的按时间插入；JSON 里带 `localEdit` / `localOnly` / `localNote`，TXT、Excel、HTML 里有可见标记。导出里不含被替换掉的原文。`manifest.json` 的 `localEdits` 和导出任务的提示写明有多少条带本地修改。

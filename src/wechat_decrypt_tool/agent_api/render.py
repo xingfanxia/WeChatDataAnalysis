@@ -26,7 +26,7 @@ SELF_LABEL = "Me"
 _STRUCTURED_DROP = {
     "senderAvatar", "conversationAvatar", "avatar", "thumbUrl", "imageUrl", "emojiUrl", "emojiRemoteUrl",
     "videoUrl", "videoThumbUrl", "voiceUrl", "quoteThumbUrl", "coverUrl", "imageFileId", "videoFileId",
-    "videoThumbFileId", "recordItem", "_rawText",
+    "videoThumbFileId", "recordItem", "_rawText", "_forkRow",
     # Raw message/record XML and packed blobs, wherever they are nested (e.g. a Favorite's originalMessage).
     "rawXml", "raw_xml", "recordXml", "record_xml", "contentXml", "content_xml", "packed_info_data", "packedInfoData",
 }

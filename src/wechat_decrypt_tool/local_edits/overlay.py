@@ -17,8 +17,9 @@ from typing import Any, Callable, Iterable, Iterator, Optional
 
 from ..account_identity import resolve_account_self_username
 from .revoked import attach_revoked_originals, original_search_text
-from .rows import MessageRow, _read_from, base_stem, chat_table, item_key, parse_message_id
-from .store import LOCAL_STEM, active_ops, get_op, target_key
+from .rows import (MessageRow, RowUnreadable, _read_from, base_stem, before_fingerprint, captured_row, chat_table,
+                   item_key, parse_message_id)
+from .store import LOCAL_STEM, StoreUnreadable, active_ops, get_op, target_key
 
 CONFLICT_MESSAGES = {
     "missing": "本地修改未生效：原消息已不在本地数据中",
@@ -77,6 +78,38 @@ def resolve_state(ops: list[dict[str, Any]], row: Optional[MessageRow]) -> Targe
         elif op["kind"] == "note":
             state.note = op
     return state
+
+
+def resolve_captured(ops: list[dict[str, Any]], fingerprint: str) -> TargetState:
+    """`resolve_state` for a row as a route read it (`rows.captured_row`), without reading the file again:
+    an op applies when the row has the identity (server id, create time) and the content columns the op was
+    made on (`rows.before_fingerprint`); otherwise it is a conflict ("replaced" / "changed")."""
+
+    identity = fingerprint.rsplit(":", 1)[0]
+    state = TargetState()
+    for op in ops:
+        if op["db_stem"] == LOCAL_STEM:
+            reason = None
+        else:
+            expected = op.get("_fingerprint") or before_fingerprint(op)
+            op["_fingerprint"] = expected
+            reason = None if expected == fingerprint else "replaced" if expected.rsplit(":", 1)[0] != identity else "changed"
+        if reason:
+            state.conflicts.append((op, reason))
+        elif op["kind"] == "hide":
+            state.hide = state.hide or op
+        elif op["kind"] == "edit":
+            state.edit = op
+        elif op["kind"] == "note":
+            state.note = op
+    return state
+
+
+def unreadable_state(ops: list[dict[str, Any]]) -> TargetState:
+    """The row cannot be read to check: an active hide is kept (nothing of it is shown), edits and notes are
+    not applied."""
+
+    return TargetState(hide=next((op for op in ops if op["kind"] == "hide"), None))
 
 
 def apply_state(item: dict[str, Any], state: TargetState) -> None:
@@ -163,7 +196,15 @@ class ChatOverlay:
         return sum(1 for ops in self.by_key.values() if any(op["kind"] == "hide" for op in ops))
 
     def states_for(self, items: Iterable[dict[str, Any]]) -> dict[int, TargetState]:
-        """`id(item) -> state` for items that have operations (rows re-read to check identity)."""
+        """`id(item) -> state` for items that have operations.
+
+        An item a chat route built from a row carries that row's fingerprint (`_forkRow`, `rows.captured_row`):
+        the ops are judged against exactly those bytes (`resolve_captured`), never against a later read of
+        the file, which the live sync may have replaced in between. Other items (search hits, semantic
+        search lines, edited rows re-rendered for search) show text that was not read from the row checked
+        here, so an active hide always applies to them, even when the row has changed since; the row is
+        re-read only for edits and notes (a read error applies none of them: `unreadable_state`).
+        """
 
         out: dict[int, TargetState] = {}
         for item in items:
@@ -174,14 +215,22 @@ class ChatOverlay:
             ops = self.by_key.get(key)
             if not ops:
                 continue
+            captured = str(item.get("_forkRow") or "")
             if key[0] == LOCAL_STEM:
-                row = None
                 if key[2] not in self.additions:
                     continue
+                state = resolve_state(ops, None)
+            elif captured:
+                state = resolve_captured(ops, captured)
             else:
                 stem, table, local_id = parse_message_id(mid)
-                row = _read_from(self.account_dir / f"{stem}.db", table, local_id, self.account_dir)
-            state = resolve_state(ops, row)
+                try:
+                    row = _read_from(self.account_dir / f"{stem}.db", table, local_id, self.account_dir, strict=True)
+                except RowUnreadable:
+                    state = unreadable_state(ops)
+                else:
+                    state = resolve_state(ops, row)
+                    state.hide = state.hide or next((op for op in ops if op["kind"] == "hide"), None)
             if not state.empty:
                 out[id(item)] = state
         return out
@@ -293,6 +342,8 @@ def finish_page(account_dir: Path, username: str, page: list[dict[str, Any]], *,
     """Last step on a page: drop rows marked hidden, attach retained revoke originals (never to a hidden anchor)."""
 
     page = [m for m in page if not m.pop("_forkHidden", False)]
+    for m in page:
+        m.pop("_forkRow", None)
     try:
         attach_revoked_originals(account_dir, username, [m for m in page if not m.get("localHidden")], base_url=base_url)
     except Exception:
@@ -300,20 +351,23 @@ def finish_page(account_dir: Path, username: str, page: list[dict[str, Any]], *,
     return page
 
 
-def is_hidden(account_dir: Path, db_path: Path, table: str, local_id: int) -> bool:
-    """Whether the stored row `table`/`local_id` of message database `db_path` is hidden in this app.
+def is_hidden(account_dir: Path, db_path: Path, table: str, row: Any) -> bool:
+    """Whether `row`, as a route just read it from `table` of message database `db_path`, is hidden in this app.
 
-    For lookups that find a message by server id anywhere in the account (the chat window's nested
-    history and app-message resolvers): an active hide op bound to the row that still applies to it,
-    exactly as the chat's own read paths decide (`resolve_state`).
+    For the lookups that find a message by server id anywhere in the account (the chat window's nested
+    history and app-message resolvers). Judged against the very row the route will return
+    (`resolve_captured` on `rows.captured_row(row)`), not a second read of the file. A store that cannot be
+    read counts as hidden: which messages are hidden is then unknown, and nothing is released.
     """
 
-    key = (base_stem(Path(db_path).stem), str(table).lower(), int(local_id))
-    ops = [op for op in active_ops(account_dir) if op["kind"] == "hide" and target_key(op) == key]
+    try:
+        key = (base_stem(Path(db_path).stem), str(table).lower(), int(row["local_id"] or 0))
+        ops = [op for op in active_ops(account_dir) if op["kind"] == "hide" and target_key(op) == key]
+    except StoreUnreadable:
+        return True
     if not ops:
         return False
-    row = _read_from(Path(db_path), str(table), int(local_id), Path(account_dir))
-    return resolve_state(ops, row).hide is not None
+    return resolve_captured(ops, captured_row(row)).hide is not None
 
 
 # What a hidden anchor of /api/chat/messages/around keeps: where it is and who sent it. Every value taken from
@@ -679,10 +733,17 @@ def _merge_export(account_dir: Path, overlay: ChatOverlay, rows: Iterable[Any], 
             yield adds.pop(0)
         ops = overlay.by_key.get((base_stem(row.db_stem), str(row.table_name).lower(), int(row.local_id)))
         if ops:
-            current = _read_from(Path(account_dir) / f"{row.db_stem}.db", row.table_name, int(row.local_id), Path(account_dir))
-            state = resolve_state(ops, current)
-            if state.hide is not None:
+            # The exported text was read by the export, not by this check: an active hide always applies
+            # (`ChatOverlay.states_for`), and an unreadable row applies no edit or note.
+            if any(op["kind"] == "hide" for op in ops):
                 continue
+            try:
+                current = _read_from(Path(account_dir) / f"{row.db_stem}.db", row.table_name, int(row.local_id),
+                                     Path(account_dir), strict=True)
+            except RowUnreadable:
+                yield row
+                continue
+            state = resolve_state(ops, current)
             if state.edit is not None or state.note is not None:
                 row._fork_local = {
                     "edit": {"kind": "edit", "opId": int(state.edit["id"]), "editedAt": int(state.edit["created_at"]),
