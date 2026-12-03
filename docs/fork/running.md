@@ -110,6 +110,7 @@ tools/fork/build-desktop.sh --app-only    # 只重打应用，复用 desktop/res
   - AI 助手：用本机的 OpenAI 兼容假服务跑了一轮，工具调用、流式事件和出处都正常。
   - 应用窗口（同日，按当时的代码重新打包）：用空数据目录在后台启动打包好的应用（`open -g -n <应用> --env WDA_FORK_HIDDEN_WINDOW=1 --env WECHAT_TOOL_PORT=10461 --env WDA_FORK_DATA_DIR=<空目录> --args --remote-debugging-port=9339`），经 DevTools 协议确认：应用自己启动了后端，窗口加载了 `http://127.0.0.1:10461/`（页面加载完成、preload 桥存在、从窗口内请求 `/api/health` 返回 200），退出应用后它的后端一起退出。`WDA_FORK_HIDDEN_WINDOW=1` 是为这种检查加的开关：窗口照常创建和加载，但不显示、不抢焦点。用同一条调试连接截了窗口的渲染图（1200×800，空数据目录的首页）：标题、「开始检测」按钮和三个入口卡片排版正常。窗口没有真的显示到屏幕上，所以标题栏、红绿灯按钮和托盘图标没有看。
   - 读文件的解析子进程（2026-12-03，按当时的代码在独立虚拟环境里重新打包后端，PyInstaller 6.18.0，合成数据，端口 10455，无界面）：经 `/mcp` 调 `wechat_read_file`，合成的 docx、xlsx、PDF 都读出了文字。读的时候从外面抓到 3 个解析子进程：都是同一个打包可执行文件加 `--wda-file-text-worker`，父进程是后端；环境变量只有 `PATH`、`LANG`、`LC_ALL` 和 PyInstaller 的三个启动变量；`sandbox_check` 显示它们在沙箱里，联网（出、入）、新建文件、fork 都被拒绝（后端主进程不在沙箱里，作对照）。临时目录里的单文件解压目录数前后不变，结束后没有残留子进程。不传那三个变量时（874e204 的做法），子进程会先尝试解压到临时目录，被沙箱拦下，直接失败。子进程的启动方式和限制见 [agent-access.md](agent-access.md)。
+  - 整个应用按最新代码重新打包后的复查（2026-12-03，`tools/fork/build-desktop.sh`，签名校验通过，合成数据和空数据目录）：应用包里的后端经 `/mcp` 列出 38 个工具，`wechat_read_file` 读出合成的 docx、xlsx、PDF；读的时候抓到的 3 个解析子进程都是包里的可执行文件加 `--wda-file-text-worker`，环境变量只有 PATH、LANG、LC_ALL 和 PyInstaller 的三个启动变量，`sandbox_check` 报告联网、新建文件、fork 都被拒；用 `WDA_FORK_HIDDEN_WINDOW=1` 在后台启动应用，窗口加载了界面（从窗口内请求 `/api/health` 返回 200），退出后它的后端一起退出。
   - 没有实测：真实服务商（Claude、OpenAI 等）在打包版里的对话；在打包版里重建语义索引；打包版自己做同步（这次关掉了）。
 
 ### 开发模式
