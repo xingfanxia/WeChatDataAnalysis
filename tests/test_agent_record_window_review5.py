@@ -6,7 +6,9 @@ anything is paged or exported.
 2. Paging of the calls and revoke-notice lists (route, agent tool footer, the insights page's rule) and of the
    official-account messages (route, tool footer, the BizMessages component's rule): a first page made only of
    hidden rows followed by a visible one reaches that row exactly once and stops.
-3. `wechat_annual_summary` forwards only aggregates: message text inside the cards never reaches the agent.
+3. `wechat_annual_summary` leaves out the cards' nested message text (moments, example sentences, bubbles). It does
+   forward the short strings among a card's scalars, which include the peak day's first/last text; the card route
+   picks those skipping hidden messages (test_agent_record_window_review6).
 
 Synthetic data only. The tests marked "first run on 6522c9d" failed there.
 """
@@ -198,10 +200,11 @@ def test_official_account_pages_advance_over_rows_that_show_nothing(world):
 # --------------------------------------------------------------------------- 3. annual summary
 
 
-def test_annual_summary_forwards_aggregates_only(world):
+def test_annual_summary_leaves_out_nested_message_text(world):
     """Cards keep message text in nested data (card 1's first/last/latest moments, card 6's example sentences and
     bubble messages, card 7's night moment); the tool forwards narratives, top-level numbers and short strings,
-    and the scalars of topContact/topGroup/peakDay/topKind, so none of that text reaches the agent."""
+    and the scalars of topContact/topGroup/peakDay/topKind, so none of that nested text reaches the agent. peakDay's
+    firstText/lastText are such scalars: message text, picked by the card route without hidden messages."""
 
     from fastapi import APIRouter
 

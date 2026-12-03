@@ -9,8 +9,11 @@ later replaced or changed that row, the operation is reported as a conflict
 
 from __future__ import annotations
 
+import hashlib
 import re
 import sqlite3
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Optional
@@ -19,6 +22,7 @@ from ..account_identity import resolve_account_self_username
 from .revoked import attach_revoked_originals, original_search_text
 from .rows import (MessageRow, RowUnreadable, _read_from, base_stem, before_fingerprint, captured_row, chat_table,
                    item_key, parse_message_id)
+from ..standalone_sync.archive import ARCHIVE_SUFFIX
 from .store import LOCAL_STEM, StoreUnreadable, active_ops, get_op, target_key
 
 CONFLICT_MESSAGES = {
@@ -415,15 +419,158 @@ def drop_hidden_items(account_dir: Path, items: list[dict[str, Any]]) -> list[di
     return kept
 
 
-def hidden_local_ids_sql(account_dir: Path, db_path: Any, table: str) -> str:
+def hidden_local_ids_sql(account_dir: Path, db_path: Any, table: str, *, unreadable: Optional[str] = None) -> str:
     """` AND local_id NOT IN (...)` for the rows of one message table hidden in this app ("" when none), so a
     route that pages that table straight from SQL (`/api/biz/messages`) leaves them out before LIMIT/OFFSET and
-    its `scanned` / offsets count the same rows the caller sees. Integers only (from the store)."""
+    its `scanned` / offsets count the same rows the caller sees. Integers only (from the store).
 
-    hidden = HiddenIndex(account_dir)
+    A store that cannot be read raises StoreUnreadable, or, when `unreadable` is given, that fragment is returned
+    instead (the annual summary passes " AND 0": pick no message text at all rather than fail the page)."""
+
+    try:
+        rows = hidden_rows(account_dir)
+    except StoreUnreadable:
+        if unreadable is None:
+            raise
+        return unreadable
     stem, wanted = base_stem(Path(str(db_path)).stem), str(table).lower()
-    ids = sorted({int(local_id) for (s, t, local_id) in hidden.rows if s == stem and t == wanted})
+    ids = sorted({int(local_id) for (s, t, local_id) in rows if s == stem and t == wanted})
     return f" AND local_id NOT IN ({', '.join(str(i) for i in ids)})" if ids else ""
+
+
+# (account dir, active hide ops or None when the store could not be read) for the computation in progress.
+_HIDE_SNAPSHOT: ContextVar[Optional[tuple[str, Optional[tuple[dict[str, Any], ...]]]]] = ContextVar(
+    "fork_local_edits_hide_snapshot", default=None
+)
+
+
+def _snapshot_key(account_dir: Path) -> str:
+    return str(Path(account_dir).resolve())
+
+
+@contextmanager
+def hidden_snapshot(account_dir: Path) -> Iterator[None]:
+    """Read the hidden set once for a whole computation (an annual-summary card or page): every SQL filter, phrase
+    filter and cache key inside it then follows that one set, so what a cache entry quotes always matches the set
+    its key names, however the store changes meanwhile, and the store is read once instead of once per scanned
+    table. An unreadable store is kept as such (the filters then pick nothing). Nested use keeps the outer read."""
+
+    key = _snapshot_key(account_dir)
+    current = _HIDE_SNAPSHOT.get()
+    if current is not None and current[0] == key:
+        yield
+        return
+    try:
+        ops: Optional[tuple[dict[str, Any], ...]] = tuple(_read_hide_ops(account_dir))
+    except StoreUnreadable:
+        ops = None
+    token = _HIDE_SNAPSHOT.set((key, ops))
+    try:
+        yield
+    finally:
+        _HIDE_SNAPSHOT.reset(token)
+
+
+def _read_hide_ops(account_dir: Path) -> list[dict[str, Any]]:
+    return [op for op in active_ops(account_dir) if op["kind"] == "hide" and op["db_stem"] != LOCAL_STEM]
+
+
+def _hide_ops(account_dir: Path) -> Iterable[dict[str, Any]]:
+    """Active hide ops: the snapshot's inside `hidden_snapshot`, otherwise read now. StoreUnreadable propagates."""
+
+    current = _HIDE_SNAPSHOT.get()
+    if current is not None and current[0] == _snapshot_key(account_dir):
+        if current[1] is None:
+            raise StoreUnreadable()
+        return current[1]
+    return _read_hide_ops(account_dir)
+
+
+def hidden_rows(account_dir: Path) -> frozenset:
+    """(base stem, table lower, local id) of every message with an active hide; StoreUnreadable propagates."""
+
+    return frozenset(target_key(op) for op in _hide_ops(account_dir))
+
+
+def hidden_digest(account_dir: Path) -> str:
+    """A short digest of the hidden set ("" when nothing is hidden), for cache keys of pages that quote message
+    text (the annual summary): hiding or unhiding a message changes it. StoreUnreadable propagates."""
+
+    rows = hidden_rows(account_dir)
+    return hashlib.sha256(repr(sorted(rows)).encode("utf-8")).hexdigest()[:16] if rows else ""
+
+
+def quoting_cache_tag(account_dir: Path) -> Optional[str]:
+    """"" or "_h<digest>" for the cache key of a page that quotes message text (`hidden_digest`), so hiding or
+    unhiding a message never serves quotes picked for another hidden set; None when the store cannot be read
+    (the caller then neither reads nor writes that cache)."""
+
+    try:
+        digest = hidden_digest(account_dir)
+    except StoreUnreadable:
+        return None
+    return f"_h{digest}" if digest else ""
+
+
+def _sql_text(value: str) -> str:
+    return "'" + str(value).replace("'", "''") + "'"
+
+
+def hidden_fts_sql(account_dir: Path) -> str:
+    """For a query over the search index's `message_fts` that picks message text to show (the annual summary's
+    quotes, example sentences, phrases): ` AND (db_stem, table, local_id) NOT IN (...)` leaving out every message
+    with an active hide, so the next eligible message is picked; " AND 0" (pick none) when the store cannot be
+    read. Literals come from the store (stems and table names), quoted."""
+
+    try:
+        rows = hidden_rows(account_dir)
+    except StoreUnreadable:
+        return " AND 0"
+    if not rows:
+        return ""
+    values = ", ".join(
+        f"({_sql_text(db)}, {_sql_text(table)}, {int(local_id)})"
+        for (stem, table, local_id) in sorted(rows) for db in (stem, stem + ARCHIVE_SUFFIX)
+    )
+    return f" AND (db_stem, lower(table_name), CAST(local_id AS INTEGER)) NOT IN (VALUES {values})"
+
+
+def hidden_texts(account_dir: Path) -> Optional[set[str]]:
+    """The text of every message with an active hide (as stored when hidden, and as stored now), for picks made
+    from text pools that carry no message identity (the annual summary's typed phrases). None when the store
+    cannot be read (the caller then shows none)."""
+
+    from ..chat_helpers import _decode_message_content
+    from .rows import read_row
+
+    try:
+        ops = list(_hide_ops(account_dir))
+    except StoreUnreadable:
+        return None
+    texts: set[str] = set()
+    for op in ops:
+        image = (op.get("before") or {}).get("row") or {}
+        cells = {}
+        for name, cell in (image.items() if isinstance(image, dict) else ()):
+            if isinstance(cell, dict):
+                cells[str(name).lower()] = bytes.fromhex(cell["hex"]) if "hex" in cell else cell.get("v")
+        candidates = [(cells.get("compress_content"), cells.get("message_content"))]
+        try:
+            row = read_row(account_dir, str(op["message_id"]))
+        except Exception:
+            row = None
+        if row is not None:
+            candidates.append((row.value("compress_content"), row.value("message_content")))
+        for compress, message in candidates:
+            try:
+                text = _decode_message_content(compress, message).strip()
+            except Exception:
+                continue
+            if ":\n" in text[:140]:  # a group message keeps its sender prefix
+                texts.add(text.split(":\n", 1)[1].strip())
+            if text:
+                texts.add(text)
+    return texts
 
 
 def drop_hidden_revoke_records(account_dir: Path, items: list[dict[str, Any]]) -> list[dict[str, Any]]:

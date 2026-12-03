@@ -7,6 +7,7 @@ import sqlite3
 import time
 from dataclasses import dataclass
 from datetime import datetime
+from ... import local_edits as fork_local_edits  # fork: hidden messages are never quoted
 from pathlib import Path
 from typing import Any, Optional
 
@@ -179,7 +180,7 @@ def _compute_year_first_last_from_index(
             "AND db_stem NOT LIKE 'biz_message%' "
             "AND sender_username = ? "
             "AND CAST(local_type AS INTEGER) != 10000"
-        )
+        ) + fork_local_edits.hidden_fts_sql(account_dir)
 
         base_sql = (
             f"SELECT {ts_expr} AS ts, username, db_stem, table_name, CAST(local_id AS INTEGER) AS local_id "
@@ -307,6 +308,7 @@ def _compute_year_first_last_fallback(
                     f"WHERE {ts_expr} >= ? AND {ts_expr} < ? "
                     "AND real_sender_id = ? "
                     "AND local_type != 10000 "
+                    f"{fork_local_edits.hidden_local_ids_sql(account_dir, db_path, table_name, unreadable=' AND 0')} "
                 )
                 sql_first = sql_base + "ORDER BY ts ASC LIMIT 1"
                 sql_last = sql_base + "ORDER BY ts DESC LIMIT 1"
@@ -403,7 +405,7 @@ def _compute_sent_moment_refs_from_index(
             "AND db_stem NOT LIKE 'biz_message%' "
             "AND sender_username = ? "
             "AND CAST(local_type AS INTEGER) != 10000"
-        )
+        ) + fork_local_edits.hidden_fts_sql(account_dir)
 
         base_sql = (
             "SELECT ts, username, db_stem, table_name, CAST(local_id AS INTEGER) AS local_id, "
@@ -560,6 +562,7 @@ def _compute_sent_moment_refs_fallback(
                     f"  WHERE {ts_expr} >= ? AND {ts_expr} < ? "
                     "    AND real_sender_id = ? "
                     "    AND local_type != 10000"
+                    f"{fork_local_edits.hidden_local_ids_sql(account_dir, db_path, table_name, unreadable=' AND 0')}"
                     ") sub "
                 )
                 sql_earliest = (
@@ -1140,7 +1143,7 @@ def _compute_night_companion_from_index(
                 "FROM ("
                 f"  SELECT {ts_expr} AS ts, sender_username, {cols} "
                 "  FROM message_fts "
-                f"  WHERE {where} AND username = ?"
+                f"  WHERE {where} AND username = ?{fork_local_edits.hidden_fts_sql(account_dir)}"
                 ") sub "
                 f"WHERE {night_where} "
                 # 复用现有深夜计分：0-4 点 +24h，使 4:59 排在 0:00 与 5:xx 之后。
@@ -1320,6 +1323,7 @@ def _compute_night_companion_fallback(
                 f"  SELECT local_id, {ts_expr} AS ts, real_sender_id"
                 f"  FROM {qt}"
                 f"  WHERE {ts_expr} >= ? AND {ts_expr} < ? AND local_type != 10000"
+                f"{fork_local_edits.hidden_local_ids_sql(account_dir, db_path, table_name, unreadable=' AND 0')}"
                 ") sub "
                 f"WHERE {night_where} "
                 "ORDER BY (h*3600 + m*60 + s + CASE WHEN h < 5 THEN 86400 ELSE 0 END) DESC, ts DESC "

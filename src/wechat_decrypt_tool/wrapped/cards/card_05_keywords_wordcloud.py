@@ -8,6 +8,7 @@ import re
 import sqlite3
 import time
 from collections import Counter
+from ... import local_edits as fork_local_edits  # fork: hidden messages are never quoted
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -594,6 +595,7 @@ def _scan_common_phrase_counts(
                     f"WHERE CAST(local_type AS INTEGER) IN ({local_types_csv}) "
                     f"  AND {ts_expr} >= ? AND {ts_expr} < ?"
                     f"{where_sender}"
+                    f"{fork_local_edits.hidden_local_ids_sql(account_dir, db_path, table, unreadable=' AND 0')}"
                 )
 
                 try:
@@ -716,6 +718,7 @@ def _scan_message_pool(
                     "WHERE CAST(local_type AS INTEGER) = 1 "
                     f"  AND {ts_expr} >= ? AND {ts_expr} < ?"
                     f"{where_sender}"
+                    f"{fork_local_edits.hidden_local_ids_sql(account_dir, db_path, table, unreadable=' AND 0')}"
                 )
 
                 try:

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import functools  # fork
 import json
 import sqlite3
 import threading
@@ -11,6 +12,7 @@ from typing import Any, Optional
 from ..chat_helpers import _decode_sqlite_text, _iter_message_db_paths, _quote_ident, _resolve_account_dir
 from ..chat_search_index import get_chat_search_index_db_path, get_chat_search_index_status
 from ..logging_config import get_logger
+from .. import local_edits as fork_local_edits  # fork: quoted message text follows the hidden set
 from . import resolve_wrapped_self_username
 from .storage import wrapped_cache_dir, wrapped_cache_path
 from .cards.card_00_global_overview import build_card_00_global_overview
@@ -342,6 +344,18 @@ def list_wrapped_available_years(*, account_dir: Path) -> list[int]:
     return years
 
 
+def _fork_hidden_snapshot(build):
+    """Fork: one read of the hidden set per build, shared by its card filters and cache keys (docs/fork/local-edits.md)."""
+
+    @functools.wraps(build)
+    def run(**kwargs: Any) -> Any:
+        with fork_local_edits.hidden_snapshot(_resolve_account_dir(kwargs.get("account"))):
+            return build(**kwargs)
+
+    return run
+
+
+@_fork_hidden_snapshot
 def build_wrapped_annual_response(
     *,
     account: Optional[str],
@@ -364,14 +378,15 @@ def build_wrapped_annual_response(
         y = int(available_years[0])
     scope = "global"
 
+    _fork_tag = fork_local_edits.quoting_cache_tag(account_dir)  # fork: None = hidden set unreadable, no cache
     cache_path = wrapped_cache_path(
         account_dir=account_dir,
         scope=scope,
         year=y,
         implemented_upto=_IMPLEMENTED_UPTO_ID,
-        options_tag=f"v{_CACHE_VERSION}",
+        options_tag=f"v{_CACHE_VERSION}{_fork_tag or ''}",
     )
-    if (not refresh) and cache_path.exists():
+    if (not refresh) and _fork_tag is not None and cache_path.exists():
         try:
             cached_obj = json.loads(cache_path.read_text(encoding="utf-8"))
             if isinstance(cached_obj, dict) and isinstance(cached_obj.get("cards"), list):
@@ -441,7 +456,8 @@ def build_wrapped_annual_response(
     }
 
     try:
-        cache_path.write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf-8")
+        if _fork_tag is not None:  # fork
+            cache_path.write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf-8")
     except Exception:
         logger.exception("Failed to write wrapped cache: %s", cache_path)
 
@@ -487,9 +503,15 @@ def _wrapped_cache_suffix() -> str:
     return f"_v{_CACHE_VERSION}"
 
 
+# fork: cards that quote message text (first/last/night moments, phrases, example sentences, typed phrases,
+# the peak day's first/last text); their caches are keyed by the hidden set (docs/fork/local-edits.md).
+_FORK_QUOTING_CARDS = {0, 1, 2, 6, 7}
+
+
 def _wrapped_card_cache_path(*, account_dir: Path, scope: str, year: int, card_id: int) -> Path:
     # Keep stable names; per-account directory already namespaces the files.
-    return wrapped_cache_dir(account_dir) / f"{scope}_{year}_card_{card_id}{_wrapped_cache_suffix()}.json"
+    tag = (fork_local_edits.quoting_cache_tag(account_dir) or "_hunknown") if int(card_id) in _FORK_QUOTING_CARDS else ""  # fork
+    return wrapped_cache_dir(account_dir) / f"{scope}_{year}_card_{card_id}{_wrapped_cache_suffix()}{tag}.json"
 
 
 def _wrapped_heatmap_sent_cache_path(*, account_dir: Path, scope: str, year: int) -> Path:
@@ -605,6 +627,7 @@ def _reply_card_cache_stale_without_index(
         return False
 
 
+@_fork_hidden_snapshot
 def build_wrapped_annual_card(
     *,
     account: Optional[str],
@@ -633,6 +656,8 @@ def build_wrapped_annual_card(
     cache_path = _wrapped_card_cache_path(account_dir=account_dir, scope=scope, year=y, card_id=cid)
     # Card#6 需要每次随机抽样，不使用按卡片缓存。
     cacheable = cid != 6
+    if cid in _FORK_QUOTING_CARDS and fork_local_edits.quoting_cache_tag(account_dir) is None:
+        cacheable = False  # fork: the hidden set cannot be read; its quotes are left out, never cached
 
     lock = _get_lock(str(cache_path))
     with lock:

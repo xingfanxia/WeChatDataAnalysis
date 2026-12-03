@@ -7,6 +7,7 @@ import re
 import sqlite3
 import time
 from collections import Counter
+from ... import local_edits as fork_local_edits  # fork: hidden messages are never quoted
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
@@ -690,6 +691,17 @@ def _build_typed_phrase_payload(*, pool: list[str], year: int, k: int) -> list[d
     return out
 
 
+def fork_visible_phrases(account_dir: Path, pool: list[str]) -> list[str]:
+    """Fork: a typed phrase is a whole message's text; never one of a message hidden in this app (a phrase that a
+    hidden message also has is dropped too), and none at all when the hidden set cannot be read."""
+
+    hidden = fork_local_edits.hidden_texts(account_dir)
+    if hidden is None:
+        return []
+    drop = {str(t).replace(" ", "").replace("　", "").strip() for t in hidden}
+    return [p for p in pool if p not in drop]
+
+
 def sample_typed_phrases(
     *,
     account_dir: Path,
@@ -703,7 +715,7 @@ def sample_typed_phrases(
     still use the search index and return [] when neither source is available.
     """
     if candidates is not None:
-        return _build_typed_phrase_payload(pool=candidates, year=year, k=k)
+        return _build_typed_phrase_payload(pool=fork_visible_phrases(account_dir, candidates), year=year, k=k)
 
     start_ts, end_ts = _year_range_epoch_seconds(year)
     my_username = resolve_wrapped_self_username(account_dir)
@@ -752,7 +764,7 @@ def sample_typed_phrases(
         except Exception:
             pass
 
-    return _build_typed_phrase_payload(pool=pool, year=year, k=k)
+    return _build_typed_phrase_payload(pool=fork_visible_phrases(account_dir, pool), year=year, k=k)
 
 
 def compute_text_message_char_counts(*, account_dir: Path, year: int) -> tuple[int, int]:

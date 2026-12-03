@@ -100,6 +100,7 @@
 - `/api/chat/search`：隐藏的去掉；改过文字的按新文字判断是否命中；第一页额外加上命中的改过的消息和补录的消息（`localEditHits` 是加了几条）。
 - `/api/chat/sessions`：有本地修改的会话，列表预览按覆盖后的最新一条显示（补录的前面加「[本地补录]」，改过的后面加「[已编辑]」）。
 - 导出：隐藏的不导出；改过的导出新文字；补录的按时间插入；JSON 里带 `localEdit` / `localOnly` / `localNote`，TXT、Excel、HTML 里有可见标记。导出里不含被替换掉的原文。`manifest.json` 的 `localEdits` 和导出任务的提示写明有多少条带本地修改。
+- 年度总结（`/api/wrapped/annual`、`/api/wrapped/annual/cards/{id}`，`wechat_annual_summary` 工具也经它们取数）：卡片在**选取**要展示的消息原文时跳过有生效隐藏的消息，选下一条合格的，没有就不给原文。涉及的出口：卡片 0 峰值日的首/末条文字和「说得最多的一句话」，卡片 1 全年第一/最后一条发出的消息、最早/最晚发出的时刻、深夜时刻，卡片 2 输入法小剧场的短句，卡片 6 常用语、气泡和例句，卡片 7 从这些卡片取来的同样字段。从搜索索引选的加 `overlay.hidden_fts_sql`，直接扫消息表的加 `overlay.hidden_local_ids_sql`，都是 SQL 里的一个条件；卡片 2 的短句池只有文字、没有消息身份，按文字去掉（`overlay.hidden_texts`，和隐藏消息文字相同的短句一律不出）。修改库读不出时这些条件变成「一条都不选」，`hidden_texts` 返回 None：卡片照常返回统计数字，只是没有原文，整页不报错。统计数字（总条数、深夜条数、峰值日条数、字数、键盘统计等）仍含隐藏的，和洞察的 `summary` 一致；例外是常用语的次数（卡片 0 的「×N 次」、卡片 6 的词频和扫描计数）：短语本身就是消息原文，次数和选短语是同一次扫描，只数可见的消息。缓存：会引用原文的卡片（0、1、2、6、7）的单卡缓存文件名和整页缓存的键都带上隐藏集合的摘要（`overlay.quoting_cache_tag`，没有隐藏时为空，所以没有隐藏的账号沿用原来的缓存），隐藏或恢复一条消息后摘要变了，旧的原文不会再被读出；修改库读不出时既不读也不写这些缓存。没有采用「读出缓存后再过滤」：过滤只能把被隐藏的原文去掉，选不出下一条。每次构建（一张卡片或整页）只在开头读一次隐藏集合（`overlay.hidden_snapshot`，`wrapped/service.py` 的 `_fork_hidden_snapshot` 套在两个构建函数上），这次构建里所有的过滤条件、短句过滤和缓存键都用这一份：构建途中有人隐藏或恢复，缓存条目里的原文仍和它的键对得上，也不会每扫一张表就打开一次修改库。
 
 条目上的字段：`localEdit: {kind, opId, originalContent, editedAt}`（`content` 已是新文字）、`localNote: {opId, text, notedAt}`、`localOnly: true` 和 `localAdd: {opId, addedAt}`、`localConflict`、`localHidden`。
 
