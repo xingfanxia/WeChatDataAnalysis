@@ -280,6 +280,7 @@ def compute_keyboard_stats(
     sampled_messages = 0
     used_index = False
     typed_phrase_seen = set(typed_phrase_pool or ()) if typed_phrase_pool is not None else None
+    fork_hidden = fork_local_edits.hidden_row_test(account_dir)  # fork: a hidden message is never a typed phrase
 
     # 优先使用搜索索引（更快）
     index_path = get_chat_search_index_db_path(account_dir)
@@ -307,7 +308,7 @@ def compute_keyboard_stats(
                     "AND sender_username = ?"
                 )
 
-                sql = f"SELECT \"text\" FROM message_fts WHERE {where}"
+                sql = f"SELECT \"text\", db_stem, table_name, local_id FROM message_fts WHERE {where}"  # fork: + row
                 try:
                     cur = conn.execute(sql, (start_ts, end_ts, my_username))
                     used_index = True
@@ -316,7 +317,8 @@ def compute_keyboard_stats(
                         if not txt:
                             continue
                         total_messages += 1
-                        _collect_typed_phrase(txt, pool=typed_phrase_pool, seen=typed_phrase_seen)
+                        if not fork_hidden(row[1], row[2], row[3]):  # fork
+                            _collect_typed_phrase(txt, pool=typed_phrase_pool, seen=typed_phrase_seen)
 
                         if sample_rate >= 1.0:
                             do_sample = True
@@ -390,7 +392,7 @@ def compute_keyboard_stats(
                 for table in tables:
                     qt = _quote_ident(table)
                     sql = (
-                        "SELECT real_sender_id, message_content, compress_content "
+                        "SELECT real_sender_id, message_content, compress_content, local_id "  # fork: + local_id
                         f"FROM {qt} "
                         "WHERE local_type = 1 "
                         f"  AND {ts_expr} >= ? AND {ts_expr} < ?"
@@ -417,7 +419,8 @@ def compute_keyboard_stats(
                         if not txt:
                             continue
                         total_messages += 1
-                        _collect_typed_phrase(txt, pool=typed_phrase_pool, seen=typed_phrase_seen)
+                        if not fork_hidden(db_path, table, r["local_id"]):  # fork
+                            _collect_typed_phrase(txt, pool=typed_phrase_pool, seen=typed_phrase_seen)
                         if sample_rate >= 1.0:
                             do_sample = True
                         elif sample_rate <= 0.0:
@@ -691,17 +694,6 @@ def _build_typed_phrase_payload(*, pool: list[str], year: int, k: int) -> list[d
     return out
 
 
-def fork_visible_phrases(account_dir: Path, pool: list[str]) -> list[str]:
-    """Fork: a typed phrase is a whole message's text; never one of a message hidden in this app (a phrase that a
-    hidden message also has is dropped too), and none at all when the hidden set cannot be read."""
-
-    hidden = fork_local_edits.hidden_texts(account_dir)
-    if hidden is None:
-        return []
-    drop = {str(t).replace(" ", "").replace("　", "").strip() for t in hidden}
-    return [p for p in pool if p not in drop]
-
-
 def sample_typed_phrases(
     *,
     account_dir: Path,
@@ -715,7 +707,7 @@ def sample_typed_phrases(
     still use the search index and return [] when neither source is available.
     """
     if candidates is not None:
-        return _build_typed_phrase_payload(pool=fork_visible_phrases(account_dir, candidates), year=year, k=k)
+        return _build_typed_phrase_payload(pool=candidates, year=year, k=k)
 
     start_ts, end_ts = _year_range_epoch_seconds(year)
     my_username = resolve_wrapped_self_username(account_dir)
@@ -751,6 +743,7 @@ def sample_typed_phrases(
             "AND sender_username = ? "
             # 索引把文本按字用空格分词存储（'在 吗'），长度过滤要先去掉空格
             "AND LENGTH(REPLACE(CAST(\"text\" AS TEXT), ' ', '')) BETWEEN 2 AND 8 "
+            f"{fork_local_edits.hidden_fts_sql(account_dir)} "  # fork: hidden messages are never a typed phrase
             "LIMIT 4000"
         )
         seen: set[str] = set()
@@ -764,7 +757,7 @@ def sample_typed_phrases(
         except Exception:
             pass
 
-    return _build_typed_phrase_payload(pool=fork_visible_phrases(account_dir, pool), year=year, k=k)
+    return _build_typed_phrase_payload(pool=pool, year=year, k=k)
 
 
 def compute_text_message_char_counts(*, account_dir: Path, year: int) -> tuple[int, int]:

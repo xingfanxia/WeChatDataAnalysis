@@ -27,6 +27,7 @@ from ...chat_helpers import (
 )
 from ...chat_search_index import get_chat_search_index_db_path
 from ...logging_config import get_logger
+from ... import local_edits as fork_local_edits  # fork: hidden messages are never shown
 from .. import resolve_wrapped_self_username
 
 logger = get_logger(__name__)
@@ -480,6 +481,7 @@ def _build_local_emoji_url(
 def compute_emoji_universe_stats(*, account_dir: Path, year: int) -> dict[str, Any]:
     start_ts, end_ts = _year_range_epoch_seconds(year)
     my_username = resolve_wrapped_self_username(account_dir)
+    fork_hidden = fork_local_edits.hidden_row_test(account_dir)  # fork: a hidden sticker message is never a sample
 
     sent_sticker_count = 0
     total_sent_messages = 0
@@ -853,7 +855,7 @@ def compute_emoji_universe_stats(*, account_dir: Path, year: int) -> dict[str, A
                             sticker_by_username[username] += 1
                             weekday_counts[dt.weekday()] += 1
 
-                    if not sticker_key:
+                    if not sticker_key or fork_hidden(db_path, table_name, r["local_id"]):  # fork
                         continue
 
                     sticker_key_counts[sticker_key] += 1
@@ -925,6 +927,8 @@ def compute_emoji_universe_stats(*, account_dir: Path, year: int) -> dict[str, A
                             count_wechat_builtin=False,
                         )
                         if (not sticker_key) or (sticker_key not in sticker_keys_in_year) or ts <= 0:
+                            continue
+                        if fork_hidden(db_path, table_name, r["local_id"]):  # fork
                             continue
                         prev_ts = sticker_key_last_ts_before_year.get(sticker_key)
                         if prev_ts is None or ts > prev_ts:

@@ -503,9 +503,10 @@ def _wrapped_cache_suffix() -> str:
     return f"_v{_CACHE_VERSION}"
 
 
-# fork: cards that quote message text (first/last/night moments, phrases, example sentences, typed phrases,
-# the peak day's first/last text); their caches are keyed by the hidden set (docs/fork/local-edits.md).
-_FORK_QUOTING_CARDS = {0, 1, 2, 6, 7}
+# fork: cards that show something taken from single messages (first/last/night moments, phrases, example
+# sentences, typed phrases, the peak day's first/last text, sticker samples); their caches are keyed by the hidden
+# set and the filtering rules (docs/fork/local-edits.md).
+_FORK_QUOTING_CARDS = {0, 1, 2, 5, 6, 7}
 
 
 def _wrapped_card_cache_path(*, account_dir: Path, scope: str, year: int, card_id: int) -> Path:

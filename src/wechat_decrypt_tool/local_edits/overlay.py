@@ -500,16 +500,23 @@ def hidden_digest(account_dir: Path) -> str:
     return hashlib.sha256(repr(sorted(rows)).encode("utf-8")).hexdigest()[:16] if rows else ""
 
 
+# What the quoting filters leave out. Bump it whenever that changes: cache entries keyed by a hidden set under an
+# older rule are then never read again (v2: typed phrases and sticker samples are decided by the source row).
+QUOTING_RULES_VERSION = 2
+
+
 def quoting_cache_tag(account_dir: Path) -> Optional[str]:
-    """"" or "_h<digest>" for the cache key of a page that quotes message text (`hidden_digest`), so hiding or
-    unhiding a message never serves quotes picked for another hidden set; None when the store cannot be read
-    (the caller then neither reads nor writes that cache)."""
+    """"" or "_q<rules>h<digest>" for the cache key of a page that quotes message text (`hidden_digest`,
+    `QUOTING_RULES_VERSION`), so hiding or unhiding a message, or a change of the filtering rules, never serves
+    quotes picked for another hidden set or by older rules; "" when nothing is hidden (nothing to leave out, so
+    entries from before any filtering stay valid); None when the store cannot be read (the caller then neither
+    reads nor writes that cache)."""
 
     try:
         digest = hidden_digest(account_dir)
     except StoreUnreadable:
         return None
-    return f"_h{digest}" if digest else ""
+    return f"_q{QUOTING_RULES_VERSION}h{digest}" if digest else ""
 
 
 def _sql_text(value: str) -> str:
@@ -535,42 +542,27 @@ def hidden_fts_sql(account_dir: Path) -> str:
     return f" AND (db_stem, lower(table_name), CAST(local_id AS INTEGER)) NOT IN (VALUES {values})"
 
 
-def hidden_texts(account_dir: Path) -> Optional[set[str]]:
-    """The text of every message with an active hide (as stored when hidden, and as stored now), for picks made
-    from text pools that carry no message identity (the annual summary's typed phrases). None when the store
-    cannot be read (the caller then shows none)."""
-
-    from ..chat_helpers import _decode_message_content
-    from .rows import read_row
+def hidden_row_test(account_dir: Path) -> Callable[[Any, Any, Any], bool]:
+    """For a scan that keeps counting every message but shows something taken from single ones (the annual
+    summary's typed phrases and sticker samples): `test(db, table, local_id)` is True for a message with an active
+    hide, decided by that source row (`db` is a database path or the search index's `db_stem`); True for every
+    message when the store cannot be read, so nothing is shown."""
 
     try:
-        ops = list(_hide_ops(account_dir))
+        rows = hidden_rows(account_dir)
     except StoreUnreadable:
-        return None
-    texts: set[str] = set()
-    for op in ops:
-        image = (op.get("before") or {}).get("row") or {}
-        cells = {}
-        for name, cell in (image.items() if isinstance(image, dict) else ()):
-            if isinstance(cell, dict):
-                cells[str(name).lower()] = bytes.fromhex(cell["hex"]) if "hex" in cell else cell.get("v")
-        candidates = [(cells.get("compress_content"), cells.get("message_content"))]
+        return lambda *_args: True
+    if not rows:
+        return lambda *_args: False
+
+    def test(db: Any, table: Any, local_id: Any) -> bool:
+        stem = Path(db).stem if isinstance(db, Path) else str(db or "")
         try:
-            row = read_row(account_dir, str(op["message_id"]))
-        except Exception:
-            row = None
-        if row is not None:
-            candidates.append((row.value("compress_content"), row.value("message_content")))
-        for compress, message in candidates:
-            try:
-                text = _decode_message_content(compress, message).strip()
-            except Exception:
-                continue
-            if ":\n" in text[:140]:  # a group message keeps its sender prefix
-                texts.add(text.split(":\n", 1)[1].strip())
-            if text:
-                texts.add(text)
-    return texts
+            return (base_stem(stem), str(table or "").lower(), int(local_id or 0)) in rows
+        except (TypeError, ValueError):
+            return True  # an unreadable id: treat as hidden
+
+    return test
 
 
 def drop_hidden_revoke_records(account_dir: Path, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
