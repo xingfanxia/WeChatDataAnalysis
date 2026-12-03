@@ -361,6 +361,87 @@ def drop_private(items: Iterable[dict[str, Any]]) -> None:
         item.pop("_forkRow", None)
 
 
+class HiddenIndex:
+    """Every message with an active hide, for lists whose rows are not read through the chat routes (records from
+    WeChat's general database, official-account messages, insights call and revoke lists).
+
+    Conservative, like search: an active hide applies whatever the row looks like now, because the text such a
+    list shows was not read from the row checked here. Built once per request; an unreadable store raises
+    StoreUnreadable (the list then fails, it never shows everything)."""
+
+    def __init__(self, account_dir: Path) -> None:
+        ops = [op for op in active_ops(account_dir) if op["kind"] == "hide" and op["db_stem"] != LOCAL_STEM]
+        self.rows = {target_key(op) for op in ops}
+        self.by_table_local = {(str(op["table_name"]).lower(), int(op["local_id"])) for op in ops}
+        self.by_server = {(str(op["username"]), int(op["server_id"] or 0)) for op in ops if int(op["server_id"] or 0)}
+
+    def __bool__(self) -> bool:
+        return bool(self.rows)
+
+    def message_id(self, message_id: str) -> bool:
+        key = item_key(str(message_id or ""))
+        return key is not None and key in self.rows
+
+    def row(self, db_path: Any, table: str, local_id: Any) -> bool:
+        return (base_stem(Path(str(db_path)).stem), str(table).lower(), int(local_id or 0)) in self.rows
+
+    def chat_local(self, username: str, local_id: Any) -> bool:
+        """A row of `username`'s chat table by local id (any shard: a conservative over-match)."""
+
+        return (chat_table(str(username)).lower(), int(local_id or 0)) in self.by_table_local
+
+    def chat_server(self, username: str, server_id: Any) -> bool:
+        return (str(username), int(server_id or 0)) in self.by_server
+
+
+def drop_hidden_items(account_dir: Path, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Chat-builder items (`_forkRow` captured) minus hidden ones, judged like the chat list (`resolve_captured`).
+    For lookups outside the chat routes that return such items (favorites' `originalMessage`)."""
+
+    ops = [op for op in active_ops(account_dir) if op["db_stem"] != LOCAL_STEM]
+    if not ops:
+        return items
+    by_key: dict[tuple[str, str, int], list[dict[str, Any]]] = {}
+    for op in ops:
+        by_key.setdefault(target_key(op), []).append(op)
+    kept = []
+    for item in items:
+        key = item_key(str(item.get("id") or ""))
+        target_ops = by_key.get(key) if key else None
+        if target_ops:
+            captured = str(item.get("_forkRow") or "")
+            hidden = (resolve_captured(target_ops, captured).hide is not None if captured
+                      else any(op["kind"] == "hide" for op in target_ops))
+            if hidden:
+                continue
+        kept.append(item)
+    return kept
+
+
+def drop_hidden_rows(account_dir: Path, db_path: Any, table: str, items: list[dict[str, Any]], *,
+                     local_id_key: str = "local_id") -> list[dict[str, Any]]:
+    """Items read straight from one message table (`/api/biz/messages`) minus rows hidden in this app."""
+
+    hidden = HiddenIndex(account_dir)
+    if not hidden:
+        return items
+    return [i for i in items if not hidden.row(db_path, table, i.get(local_id_key))]
+
+
+def drop_hidden_revoke_records(account_dir: Path, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`/api/general/revokes` records of a message hidden in this app (a batch-revoke candidate names the message
+    by chat and local id, an actual revoke by chat and server id; both carry or look up that message's text)."""
+
+    hidden = HiddenIndex(account_dir)
+    if not hidden:
+        return items
+    return [
+        i for i in items
+        if not (hidden.chat_local(str(i.get("sessionName") or ""), i.get("msgLocalId"))
+                or hidden.chat_server(str(i.get("toUserName") or ""), i.get("svrId")))
+    ]
+
+
 def is_hidden(account_dir: Path, db_path: Path, table: str, row: Any) -> bool:
     """Whether `row`, as a route just read it from `table` of message database `db_path`, is hidden in this app.
 

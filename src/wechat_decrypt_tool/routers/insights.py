@@ -22,6 +22,7 @@ from ..agent_api.timeparse import parse_time, resolve_range
 from ..chat_helpers import _build_avatar_url, _resolve_account_dir
 from ..insights import exports, queries, records, store
 from ..insights.service import INSIGHTS
+from ..local_edits import HiddenIndex
 
 _P = "/api/insights"
 
@@ -412,6 +413,14 @@ def insights_changes(request: Request, account: Optional[str] = None):
         conn.close()
 
 
+def _visible(account_dir, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Listed calls and revoke notices minus messages hidden in this app (the counts in `summary` are left as
+    they are: totals, not messages). An unreadable local-edits store fails the request."""
+
+    hidden = HiddenIndex(account_dir)
+    return [i for i in items if not hidden.message_id(str(i.get("messageId") or ""))] if hidden else items
+
+
 @router.get(f"{_P}/calls", summary="通话记录（来自聊天里的通话消息）")
 def insights_calls(request: Request, account: Optional[str] = None):
     p = request.query_params
@@ -420,6 +429,7 @@ def insights_calls(request: Request, account: Optional[str] = None):
     try:
         limit, offset = _paging(p)
         data = _calls(conn, account_dir, p, limit=limit, offset=offset)
+        data["items"] = _visible(account_dir, data["items"])
         _with_avatars(request, account_dir, data["items"])
         _with_avatars(request, account_dir, data["summary"]["topContacts"])
         return _envelope(conn, account_dir, offset=offset, hasMore=offset + len(data["items"]) < data["total"], **data)
@@ -435,6 +445,7 @@ def insights_revokes(request: Request, account: Optional[str] = None):
     try:
         limit, offset = _paging(p)
         data = _revokes(conn, account_dir, p, limit=limit, offset=offset)
+        data["items"] = _visible(account_dir, data["items"])
         _with_avatars(request, account_dir, data["items"])
         return _envelope(conn, account_dir, offset=offset, hasMore=offset + len(data["items"]) < data["total"], **data)
     finally:

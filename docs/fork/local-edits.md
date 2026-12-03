@@ -96,6 +96,7 @@
 - `/api/chat/messages`：先按本会话隐藏的条数多读几行，排序后套覆盖（去掉隐藏的、插入补录的、改文字、加备注），所以一页还是满的；补录的消息只插在已读到的、完整的那一段时间里，按「已加载条数」翻页不重也不漏。按类型筛选（渐进扫描）时只去掉隐藏的，不插入补录。最后附上撤回原文。
 - `/api/chat/messages/around`：同样多读，窗口大小不变；锚点是补录的消息时，先找它旁边的真实消息定位。锚点本身被隐藏时仍然返回它，带 `localHidden`，只留位置和发送者（`id`、`localId`、`serverId`、`type`、时间、`senderUsername`、`isSent`），其余取自这条消息的字段（文字、标题、链接、合并转发的记录、引用、媒体的 md5/文件 id/地址、金额、位置、语音转写、原始文字等）一律清空，本地修改和备注也不带，`renderType` 为 `localHidden`，后面的步骤不会再为它生成媒体地址（`overlay.seal_hidden_anchor`）。
 - 按 server id 在整个账号里找消息的两个界面接口（嵌套聊天记录 `/api/chat/chat_history/resolve`、卡片 `/api/chat/appmsg/resolve`）：找到的那一行在本应用里被隐藏时（对着这一行本身判断，`overlay.is_hidden`），当作没找到（404「Message not found」）。嵌在一条可见消息里的副本照常显示。
+- 不经过聊天接口、但会带出某条聊天消息内容的列表：撤回缓存（`/api/general/revokes`，可批量撤回的候选按会话和 local id、实际撤回按会话和 server id 对应到消息）、服务号消息（`/api/biz/messages`）、通话和撤回提示列表（`/api/insights/calls`、`/revokes`，只滤列出的条目，汇总数字不变）里，对应的消息只要有生效的隐藏就不列出（`overlay.HiddenIndex`，和搜索一样不看那一行后来有没有变）；收藏里的 `originalMessage`（按 server id 找原消息）按读到的那一行判断，隐藏的不带（`overlay.drop_hidden_items`）。等新消息（`/api/standalone-sync/messages/wait`）本来就经消息列表接口取消息，隐藏、修改的规则和列表一样。修改库读不出时这些列表同样 503（收藏是不带原消息）。
 - `/api/chat/search`：隐藏的去掉；改过文字的按新文字判断是否命中；第一页额外加上命中的改过的消息和补录的消息（`localEditHits` 是加了几条）。
 - `/api/chat/sessions`：有本地修改的会话，列表预览按覆盖后的最新一条显示（补录的前面加「[本地补录]」，改过的后面加「[已编辑]」）。
 - 导出：隐藏的不导出；改过的导出新文字；补录的按时间插入；JSON 里带 `localEdit` / `localOnly` / `localNote`，TXT、Excel、HTML 里有可见标记。导出里不含被替换掉的原文。`manifest.json` 的 `localEdits` 和导出任务的提示写明有多少条带本地修改。

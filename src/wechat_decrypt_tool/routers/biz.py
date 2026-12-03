@@ -20,6 +20,7 @@ from ..wcdb_realtime import (
     get_avatar_urls as _wcdb_get_avatar_urls,
     get_display_names as _wcdb_get_display_names,
 )
+from .. import local_edits as fork_local_edits  # fork: hidden messages stay hidden
 
 try:
     import zstandard as zstd
@@ -649,6 +650,7 @@ def get_biz_messages(
     except Exception as e:
         logger.error(f"[biz] 数据库查询出错: {e}")
         return {"status": "error", "account": account_dir.name, "source": source_norm, "message": str(e)}
+    messages = fork_local_edits.drop_hidden_rows(account_dir, target_db, table_name, messages)  # fork: hidden stay hidden
 
     return {
         "status": "success",

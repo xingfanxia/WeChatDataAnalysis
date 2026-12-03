@@ -18,6 +18,7 @@ from ..wcdb_realtime import exec_query as _wcdb_exec_query
 from .chat import _append_full_messages_from_rows, _postprocess_full_messages
 from .chat_media import _convert_silk_to_browser_audio
 from .general import _coerce_blob_bytes, _open_db_source, _resolve_general_contacts, _source_meta
+from .. import local_edits as fork_local_edits  # fork: hidden messages stay hidden
 
 
 router = APIRouter()
@@ -550,6 +551,7 @@ def _attach_original_messages(
                     resource_chat_id=None,
                     self_username=resolve_account_native_wxid(ctx.account_dir, realtime),
                 )
+                merged = fork_local_edits.drop_hidden_items(ctx.account_dir, merged)  # fork: never a hidden original
                 _postprocess_full_messages(
                     merged=merged,
                     sender_usernames=sender_usernames,

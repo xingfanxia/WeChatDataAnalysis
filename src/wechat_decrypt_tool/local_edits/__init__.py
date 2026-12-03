@@ -12,6 +12,10 @@ Docs: docs/fork/local-edits.md.
 from .overlay import (
     annotate_export,
     chunk_line_filter,
+    HiddenIndex,
+    drop_hidden_items,
+    drop_hidden_revoke_records,
+    drop_hidden_rows,
     drop_private,
     export_marker_html,
     export_marker_text,
@@ -32,7 +36,7 @@ from .rows import captured_row
 from .store import StoreUnreadable
 
 __all__ = [
-    "StoreUnreadable", "annotate_export", "attach_revoked_originals", "captured_row", "chunk_line_filter", "drop_private", "export_marker_html", "export_marker_text", "export_rows",
+    "HiddenIndex", "StoreUnreadable", "annotate_export", "drop_hidden_items", "drop_hidden_revoke_records", "drop_hidden_rows", "attach_revoked_originals", "captured_row", "chunk_line_filter", "drop_private", "export_marker_html", "export_marker_text", "export_rows",
     "export_summary", "export_warning", "extra_scan", "finish_page", "is_hidden", "local_anchor", "overlay_list",
     "overlay_search", "overlay_session_previews", "overlay_window",
 ]
