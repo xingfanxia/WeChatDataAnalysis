@@ -89,7 +89,8 @@
 都是 `routers/chat.py` 和 `chat_export_service.py` 里一两行的调用，覆盖逻辑全在 `local_edits/overlay.py`：
 
 - `/api/chat/messages`：先按本会话隐藏的条数多读几行，排序后套覆盖（去掉隐藏的、插入补录的、改文字、加备注），所以一页还是满的；补录的消息只插在已读到的、完整的那一段时间里，按「已加载条数」翻页不重也不漏。按类型筛选（渐进扫描）时只去掉隐藏的，不插入补录。最后附上撤回原文。
-- `/api/chat/messages/around`：同样多读，窗口大小不变；锚点是补录的消息时，先找它旁边的真实消息定位。锚点本身被隐藏时仍然返回它，带 `localHidden`，内容为空。
+- `/api/chat/messages/around`：同样多读，窗口大小不变；锚点是补录的消息时，先找它旁边的真实消息定位。锚点本身被隐藏时仍然返回它，带 `localHidden`，只留位置和发送者（`id`、`localId`、`serverId`、`type`、时间、`senderUsername`、`isSent`），其余取自这条消息的字段（文字、标题、链接、合并转发的记录、引用、媒体的 md5/文件 id/地址、金额、位置、语音转写、原始文字等）一律清空，本地修改和备注也不带，`renderType` 为 `localHidden`，后面的步骤不会再为它生成媒体地址（`overlay.seal_hidden_anchor`）。
+- 按 server id 在整个账号里找消息的两个界面接口（嵌套聊天记录 `/api/chat/chat_history/resolve`、卡片 `/api/chat/appmsg/resolve`）：找到的那一行在本应用里被隐藏时，当作没找到（404「Message not found」）。嵌在一条可见消息里的副本照常显示。
 - `/api/chat/search`：隐藏的去掉；改过文字的按新文字判断是否命中；第一页额外加上命中的改过的消息和补录的消息（`localEditHits` 是加了几条）。
 - `/api/chat/sessions`：有本地修改的会话，列表预览按覆盖后的最新一条显示（补录的前面加「[本地补录]」，改过的后面加「[已编辑]」）。
 - 导出：隐藏的不导出；改过的导出新文字；补录的按时间插入；JSON 里带 `localEdit` / `localOnly` / `localNote`，TXT、Excel、HTML 里有可见标记。导出里不含被替换掉的原文。`manifest.json` 的 `localEdits` 和导出任务的提示写明有多少条带本地修改。

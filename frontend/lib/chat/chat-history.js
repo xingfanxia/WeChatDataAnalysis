@@ -209,11 +209,11 @@ export const parseChatHistoryRecord = (recordItemXml, options = {}) => {
     let renderType = 'text'
     if (datatype === '17') {
       renderType = 'chatHistory'
+    } else if (datatype === '8') {
+      // A file is a file card (name and size), whatever its format, checksum or URL says.
+      renderType = 'file'
     } else if (datatype === '5' || link) {
       renderType = 'link'
-    } else if (datatype === '8') {
-      // A file is a file card (name and size), whatever its format or checksum says.
-      renderType = 'file'
     } else if (datatype === '4' || videoFormats.has(fmt)) {
       renderType = 'video'
     } else if (datatype === '3' || audioFormats.has(fmt)) {

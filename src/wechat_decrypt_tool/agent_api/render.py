@@ -92,11 +92,9 @@ def shown_item_text(kind: str, shown: dict[str, str]) -> str:
     """One line for a forwarded item, built only from what the chat window shows (`window_presentation`)."""
 
     render = shown.get("renderType", "")
-    if render == "file":  # the window's file card: the name and the size it prints
+    if render == "file":  # the window's file card (every datatype 8 item): the name and the size it prints
         size = f", {shown['size']}" if shown.get("size") else ""
         return f"[file: {one_line(shown.get('title', ''), 160)}{size}]"
-    if kind == "file":  # a file the window shows another way (a link card): only that it is a file
-        return "[file]"
     if render == "chatHistory":
         return f"[chat history: {one_line(shown.get('title', ''), 120)}]" + (f" {one_line(shown['text'], 300)}" if shown.get("text") else "")
     if render == "link":
@@ -294,10 +292,10 @@ def _window_item(node: _Node) -> dict[str, str]:
     fmt = fmt[1:] if fmt.startswith(".") else fmt
     if datatype == "17":
         render = "chatHistory"
+    elif datatype == "8":  # a file is a file card, whatever its format, checksum or URL says
+        render = "file"
     elif datatype == "5" or link:
         render = "link"
-    elif datatype == "8":  # a file is a file card, whatever its format or checksum says
-        render = "file"
     elif datatype == "4" or fmt in _VIDEO_FMTS:
         render = "video"
     elif datatype == "3" or fmt in _AUDIO_FMTS:

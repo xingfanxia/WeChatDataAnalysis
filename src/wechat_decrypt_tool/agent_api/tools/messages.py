@@ -102,8 +102,8 @@ async def load_ref(context: ToolContext, ref: Any, account: Optional[str], *, be
 
     Refuses a ref whose id names another chat's table, a missing message, and a
     message the owner hid in this app: the backend still returns a hidden anchor
-    (content blanked, attachment fields kept) so the UI can draw its placeholder,
-    but no tool renders it, returns its fields or looks up its media or file.
+    (only its position and sender: `local_edits.overlay.seal_hidden_anchor`) so the
+    UI can draw its placeholder, but no tool renders it or looks up its media or file.
     """
 
     username, message_id = parse_ref(ref)

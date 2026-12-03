@@ -122,7 +122,10 @@ def window_record_document(compress_value: Any, message_value: Any) -> Optional[
 
 def record_item_for_window(row: Any, render_type: str, upstream_record_item: str) -> str:
     """The `recordItem` the chat page gets for a message: for a chat history, the stored record document
-    (`window_record_document` of the row's two columns); otherwise, or when there is none, upstream's."""
+    (`window_record_document` of the row's two columns); otherwise, or when there is none, upstream's.
+
+    The routes calling this have already run upstream's decoder on the row (unbounded zstd); this read is
+    bounded, but it does not make the route as a whole bounded."""
 
     if render_type != "chatHistory":
         return upstream_record_item

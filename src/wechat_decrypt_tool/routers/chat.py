@@ -9139,6 +9139,8 @@ async def resolve_nested_chat_history(
 
                 if row is None:
                     continue
+                if fork_local_edits.is_hidden(account_dir, db_path, table_name, int(row["local_id"] or 0)):  # fork: hidden in this app
+                    continue
 
                 found_appmsg = True
                 raw_text = _decode_message_content(row["compress_content"], row["message_content"]).strip()
@@ -9171,7 +9173,7 @@ async def resolve_nested_chat_history(
                     # Found an app message, but not a merged-forward chat history.
                     continue
 
-                record_item = str(parsed.get("recordItem") or "").strip()
+                record_item = fork_stored_record.record_item_for_window(row, "chatHistory", str(parsed.get("recordItem") or "")).strip()  # fork: the stored record document
                 if not record_item:
                     continue
 
@@ -9180,7 +9182,7 @@ async def resolve_nested_chat_history(
                     "serverId": int(server_id),
                     "title": str(parsed.get("title") or "").strip(),
                     "content": str(parsed.get("content") or "").strip(),
-                    "recordItem": fork_stored_record.record_item_for_window(row, "chatHistory", record_item),  # fork: the stored record document
+                    "recordItem": record_item,
                     "baseUrl": base_url,
                 }
         finally:
@@ -9246,6 +9248,8 @@ async def resolve_app_message(
                     row = None
 
                 if row is None:
+                    continue
+                if fork_local_edits.is_hidden(account_dir, db_path, table_name, int(row["local_id"] or 0)):  # fork: hidden in this app
                     continue
 
                 found_appmsg = True

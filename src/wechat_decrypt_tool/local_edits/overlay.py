@@ -290,14 +290,56 @@ def overlay_list(
 
 
 def finish_page(account_dir: Path, username: str, page: list[dict[str, Any]], *, base_url: str = "") -> list[dict[str, Any]]:
-    """Last step on a page: drop rows marked hidden, attach retained revoke originals."""
+    """Last step on a page: drop rows marked hidden, attach retained revoke originals (never to a hidden anchor)."""
 
     page = [m for m in page if not m.pop("_forkHidden", False)]
     try:
-        attach_revoked_originals(account_dir, username, page, base_url=base_url)
+        attach_revoked_originals(account_dir, username, [m for m in page if not m.get("localHidden")], base_url=base_url)
     except Exception:
         pass
     return page
+
+
+def is_hidden(account_dir: Path, db_path: Path, table: str, local_id: int) -> bool:
+    """Whether the stored row `table`/`local_id` of message database `db_path` is hidden in this app.
+
+    For lookups that find a message by server id anywhere in the account (the chat window's nested
+    history and app-message resolvers): an active hide op bound to the row that still applies to it,
+    exactly as the chat's own read paths decide (`resolve_state`).
+    """
+
+    key = (base_stem(Path(db_path).stem), str(table).lower(), int(local_id))
+    ops = [op for op in active_ops(account_dir) if op["kind"] == "hide" and target_key(op) == key]
+    if not ops:
+        return False
+    row = _read_from(Path(db_path), str(table), int(local_id), Path(account_dir))
+    return resolve_state(ops, row).hide is not None
+
+
+# What a hidden anchor of /api/chat/messages/around keeps: where it is and who sent it. Every value taken from
+# the message itself (text, title, link, forwarded record, quote, media ids and URLs, amount, place, voice
+# transcript, raw text...) is emptied, and its renderType becomes "localHidden" so that no later step derives
+# a media URL for it (the window shows only a placeholder with a restore button).
+HIDDEN_ANCHOR_KEEPS = frozenset({"id", "localId", "serverId", "serverIdStr", "type", "createTime", "sortSeq",
+                                 "senderUsername", "isSent"})
+
+
+def seal_hidden_anchor(item: dict[str, Any], hide_op: dict[str, Any]) -> None:
+    for key, value in list(item.items()):
+        if key in HIDDEN_ANCHOR_KEEPS:
+            continue
+        if isinstance(value, str):
+            item[key] = ""
+        elif isinstance(value, list):
+            item[key] = []
+        elif isinstance(value, bool):
+            item[key] = False
+        elif isinstance(value, (int, float)):
+            item[key] = 0
+        else:
+            item[key] = None
+    item["renderType"] = "localHidden"
+    item["localHidden"] = {"opId": int(hide_op["id"]), "hiddenAt": int(hide_op["created_at"])}
 
 
 # -- /api/chat/sessions -----------------------------------------------------------------------
@@ -450,9 +492,9 @@ def overlay_window(
         if state is not None and state.hide is not None:
             if str(item.get("id") or "") != anchor_id or local_anchor_id:
                 continue
-            item["localHidden"] = {"opId": int(state.hide["id"]), "hiddenAt": int(state.hide["created_at"])}
-            item["content"] = ""
+            seal_hidden_anchor(item, state.hide)
             state.hide = None
+            state.edit = state.note = None  # nothing of a hidden message is shown, local edits included
         if state is not None:
             apply_state(item, state)
         out.append(item)

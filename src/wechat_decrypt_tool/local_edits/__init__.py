@@ -19,6 +19,7 @@ from .overlay import (
     export_warning,
     extra_scan,
     finish_page,
+    is_hidden,
     local_anchor,
     overlay_list,
     overlay_search,
@@ -29,6 +30,6 @@ from .revoked import attach_revoked_originals
 
 __all__ = [
     "annotate_export", "attach_revoked_originals", "chunk_line_filter", "export_marker_html", "export_marker_text", "export_rows",
-    "export_summary", "export_warning", "extra_scan", "finish_page", "local_anchor", "overlay_list",
+    "export_summary", "export_warning", "extra_scan", "finish_page", "is_hidden", "local_anchor", "overlay_list",
     "overlay_search", "overlay_session_previews", "overlay_window",
 ]

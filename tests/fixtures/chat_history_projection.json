@@ -1958,6 +1958,85 @@
     }
    ],
    "happy_dom_differs": "happy-dom lists nothing for a document with a DOCTYPE; Chromium (the app) lists the item"
+  },
+  {
+   "name": "a file with a URL is still a file card",
+   "record": "<recordinfo><datalist><dataitem datatype=\"8\"><sourcename>A</sourcename><datatitle>manual.pdf</datatitle><datadesc>UNSHOWN-FILE-DESCRIPTION</datadesc><datasize>2048</datasize><link>https://x.test/manual.pdf</link></dataitem><dataitem datatype=\"8\"><datatitle>notes.txt</datatitle><datasize>100</datasize><dataurl>https://x.test/n</dataurl><url>https://x.test/u</url></dataitem><dataitem datatype=\"1\"><datadesc>text with a link</datadesc><link>https://x.test/t</link></dataitem></datalist></recordinfo>",
+   "count": 3,
+   "items": [
+    {
+     "datatype": "8",
+     "sourcename": "A",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "2048",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "file",
+     "title": "manual.pdf",
+     "content": "manual.pdf",
+     "url": ""
+    },
+    {
+     "datatype": "8",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "100",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "file",
+     "title": "notes.txt",
+     "content": "notes.txt",
+     "url": ""
+    },
+    {
+     "datatype": "1",
+     "sourcename": "",
+     "sourcetime": "",
+     "datafmt": "",
+     "duration": "",
+     "datasize": "",
+     "fullmd5": "",
+     "thumbfullmd5": "",
+     "md5": "",
+     "fromnewmsgid": "",
+     "srcMsgCreateTime": "",
+     "renderType": "link",
+     "title": "text with a link",
+     "content": "",
+     "url": "https://x.test/t"
+    }
+   ],
+   "public": [
+    {
+     "renderType": "file",
+     "time": "",
+     "sender": "A",
+     "title": "manual.pdf",
+     "size": "2.00 KB"
+    },
+    {
+     "renderType": "file",
+     "time": "",
+     "title": "notes.txt",
+     "size": "100 B"
+    },
+    {
+     "renderType": "link",
+     "time": "",
+     "title": "text with a link",
+     "text": ""
+    }
+   ]
   }
  ],
  "note": "Expected values are the chat window's (frontend/lib/chat/chat-history.js parseChatHistoryRecord, and for `public` what ChatHistoryFloatingWindows.vue shows after the record normaliser: frontend/tests/chat-history-shown-row.js), taken from the window's real code in headless Chrome 158. Run by tests/test_agent_seventh_review.py and tests/test_agent_eighth_review.py (backend) and frontend/tests/chat-history-projection.test.js (happy-dom; cases marked happy_dom_differs are skipped there). `backend_refuses`: the backend's projection refuses the record (RecordError) whatever the window lists (`count`); `why` says why when the window does list something. Checked in headless Chrome 158 on 2026-12-03."
