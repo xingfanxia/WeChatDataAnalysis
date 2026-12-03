@@ -18,8 +18,6 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
-from fastapi import HTTPException
-
 FILE_NAME = "local_edits.db"
 # Seconds a reader waits on a lock (SQLite busy timeout) before the store counts as unreadable: a local edit
 # being saved holds its write lock for milliseconds, so readers wait it out; only a lock held longer than
@@ -67,8 +65,10 @@ def store_path(account_dir: Path) -> Path:
 def _connect(account_dir: Path, *, write: bool) -> Iterator[Optional[sqlite3.Connection]]:
     path = store_path(account_dir)
     if not write and not path.is_file():
-        yield None
-        return
+        if not path.exists() and not path.is_symlink():
+            yield None  # genuinely absent: nothing has been edited
+            return
+        raise StoreUnreadable()  # a directory, a dangling link, a device...: present but unusable
     if write:
         conn = sqlite3.connect(str(path), timeout=10.0, isolation_level=None)
     else:
@@ -96,13 +96,18 @@ def target_key(op: dict[str, Any]) -> tuple[str, str, int]:
     return (str(op["db_stem"]), str(op["table_name"]).lower(), int(op["local_id"]))
 
 
-class StoreUnreadable(HTTPException):
-    """The store exists but cannot be read (locked, damaged, I/O error): which messages are hidden is unknown.
+class StoreUnreadable(RuntimeError):
+    """The store exists but cannot be used (not a regular file, locked past the wait, damaged, I/O error):
+    which messages are hidden is unknown.
 
-    An HTTP 503 when it reaches a route: a page or tool gets no messages rather than possibly hidden ones."""
+    Deliberately not an HTTPException, so that no `except HTTPException` on the way out can swallow it; the
+    app turns it into HTTP 503 (`routers.local_edits.install_store_error_handler`): a page or tool then gets
+    no messages rather than possibly hidden ones."""
+
+    detail = "The local edits store cannot be read, so which messages are hidden is unknown; try again."
 
     def __init__(self) -> None:
-        super().__init__(status_code=503, detail="The local edits store cannot be read, so which messages are hidden is unknown; try again.")
+        super().__init__(self.detail)
 
 
 def _no_table(exc: sqlite3.Error) -> bool:
@@ -147,14 +152,16 @@ def all_ops(account_dir: Path, *, username: Optional[str] = None) -> list[dict[s
 
 
 def get_op(account_dir: Path, op_id: int) -> Optional[dict[str, Any]]:
-    with _connect(account_dir, write=False) as conn:
-        if conn is None:
-            return None
-        try:
+    try:
+        with _connect(account_dir, write=False) as conn:
+            if conn is None:
+                return None
             row = conn.execute("SELECT * FROM local_edit_ops WHERE id = ?", (int(op_id),)).fetchone()
-        except sqlite3.OperationalError:
+            return _op_dict(row) if row else None
+    except sqlite3.Error as exc:
+        if _no_table(exc):
             return None
-        return _op_dict(row) if row else None
+        raise StoreUnreadable() from exc
 
 
 def insert_op(

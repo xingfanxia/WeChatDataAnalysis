@@ -73,8 +73,11 @@ class World:
         for fn in ("_fast_probe_image_path_in_chat_attach", "_fast_probe_record_image_in_chat_attach",
                    "_fast_probe_record_video_in_chat_attach"):
             getattr(chat_media, fn).cache_clear()
+        from wechat_decrypt_tool.routers.local_edits import install_store_error_handler
+
         app = FastAPI()
         app.include_router(router)
+        install_store_error_handler(app)  # as api.py: an unreadable local-edits store is HTTP 503
         self.api = InternalApi(app)
 
     def add(self, content: str, *, chat: str = CHAT, local_type: int = 49, compressed: bool = False) -> str:

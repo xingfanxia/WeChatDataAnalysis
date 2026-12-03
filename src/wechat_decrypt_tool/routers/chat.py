@@ -8366,14 +8366,13 @@ async def search_chat_messages(
         allow_native_enrichment=allow_native_enrichment,
     )
     if isinstance(response, dict):
-        try:  # fork: revoked originals and local edits in search hits
-            response = fork_local_edits.overlay_search(
-                _resolve_account_dir(account), response, q=q, username=username, sender=sender,
-                session_type=_normalize_session_type(session_type), start_time=start_time, end_time=end_time,
-                render_types=render_types, offset=int(offset), base_url=str(request.base_url).rstrip("/"),
-            )
-        except HTTPException:
-            pass
+        # fork: revoked originals and local edits in search hits. Never return the index's hits unless this
+        # filter finished: an unreadable local-edits store or account propagates (503 / error), no hits.
+        response = fork_local_edits.overlay_search(
+            _resolve_account_dir(account), response, q=q, username=username, sender=sender,
+            session_type=_normalize_session_type(session_type), start_time=start_time, end_time=end_time,
+            render_types=render_types, offset=int(offset), base_url=str(request.base_url).rstrip("/"),
+        )
         if source_requested in {"auto", "realtime", "decrypted"}:
             response.setdefault("source", "decrypted_index")
             response.setdefault(

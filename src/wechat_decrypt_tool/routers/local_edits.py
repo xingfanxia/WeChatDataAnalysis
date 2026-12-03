@@ -25,6 +25,19 @@ _P = "/api/local-edits"
 router = APIRouter()
 
 
+def install_store_error_handler(app: Any) -> None:
+    """Every route: a local-edits store that cannot be read is HTTP 503, never "nothing is hidden"."""
+
+    from fastapi.responses import JSONResponse
+
+    from ..local_edits.store import StoreUnreadable
+
+    async def unreadable(_request: Request, exc: StoreUnreadable) -> JSONResponse:
+        return JSONResponse(status_code=503, content={"detail": exc.detail}, headers={"Cache-Control": "no-store"})
+
+    app.add_exception_handler(StoreUnreadable, unreadable)
+
+
 class _Target(BaseModel):
     account: Optional[str] = None
     username: str

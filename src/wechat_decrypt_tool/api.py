@@ -58,7 +58,7 @@ from .routers.mcp import router as _mcp_router
 from .routers.standalone_sync import router as _standalone_sync_router
 from .routers.semantic_search import router as _semantic_search_router
 from .routers.insights import router as _insights_router
-from .routers.local_edits import router as _local_edits_router
+from .routers.local_edits import install_store_error_handler, router as _local_edits_router
 from .access_control import install_access_control
 from .client_disconnect import install_client_disconnect_watch
 from .standalone import is_standalone
@@ -167,6 +167,7 @@ app.include_router(_standalone_sync_router)
 app.include_router(_semantic_search_router)
 app.include_router(_insights_router)
 app.include_router(_local_edits_router)
+install_store_error_handler(app)  # fork: an unreadable local-edits store is 503, never "nothing hidden"
 install_client_disconnect_watch(app)  # fork: inside access control, outside the http middlewares
 install_access_control(app)
 

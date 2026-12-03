@@ -261,8 +261,10 @@ def chunk_line_filter(account_dir: Path) -> Callable[[str, list[str], list[str]]
         if username not in overlays:
             overlays[username] = ChatOverlay.load(account_dir, username)
         overlay = overlays[username]
-        if overlay is None or len(msg_ids) != len(lines):
+        if overlay is None:
             return msg_ids, lines
+        if len(msg_ids) != len(lines):
+            return [], []  # lines cannot be matched to their messages: show none of them rather than a hidden one
         items = [{"id": mid} for mid in msg_ids]
         states = overlay.states_for(items)
         if not states:
@@ -592,7 +594,10 @@ def overlay_search(
     from ..chat_helpers import _load_contact_rows, _make_search_tokens, _make_snippet, _match_tokens, _pick_display_name
     from .rows import read_row, render_rows
 
-    if not isinstance(response, dict) or str(response.get("status") or "") != "success":
+    if not isinstance(response, dict):
+        return response
+    succeeded = str(response.get("status") or "") == "success"
+    if not succeeded and not response.get("hits"):
         return response
     tokens = _make_search_tokens(q)
     hits: list[dict[str, Any]] = []
@@ -613,7 +618,7 @@ def overlay_search(
         except Exception:
             pass
 
-    ops = active_ops(account_dir) if tokens else []
+    ops = active_ops(account_dir)  # always: hidden hits are dropped whatever the query's tokens
     overlays: dict[str, ChatOverlay] = {}
     for op in ops:
         overlays.setdefault(op["username"], ChatOverlay(account_dir, op["username"], []))
@@ -627,6 +632,8 @@ def overlay_search(
         state = overlay.states_for([hit]).get(id(hit)) if overlay else None
         if state is not None and state.hide is not None:
             continue
+        if state is not None and not tokens:
+            state.edit = state.note = None  # as before this filter ran for every query: no tokens, no edit rewrites
         if state is not None:
             apply_state(hit, state)
         matches_now = _match_tokens(_haystack(hit), tokens)
@@ -642,7 +649,7 @@ def overlay_search(
 
     extras: list[dict[str, Any]] = []
     want_types = {t.strip() for t in str(render_types or "").split(",") if t.strip()}
-    if offset == 0 and tokens and overlays:
+    if succeeded and offset == 0 and tokens and overlays:
         for chat, overlay in overlays.items():
             if username and chat != username:
                 continue
