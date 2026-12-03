@@ -3890,6 +3890,7 @@ def _postprocess_full_messages(
     head_image_db_path: Path,
     rt_conn: Any = None,
 ) -> None:
+    fork_local_edits.drop_private(merged)  # fork: private item fields never leave in a response
     _postprocess_transfer_messages(merged)
 
     # Some appmsg payloads provide only `from` (sourcedisplayname) but not `fromUsername` (sourceusername).

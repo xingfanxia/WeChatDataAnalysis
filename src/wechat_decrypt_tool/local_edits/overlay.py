@@ -342,13 +342,21 @@ def finish_page(account_dir: Path, username: str, page: list[dict[str, Any]], *,
     """Last step on a page: drop rows marked hidden, attach retained revoke originals (never to a hidden anchor)."""
 
     page = [m for m in page if not m.pop("_forkHidden", False)]
-    for m in page:
-        m.pop("_forkRow", None)
+    drop_private(page)
     try:
         attach_revoked_originals(account_dir, username, [m for m in page if not m.get("localHidden")], base_url=base_url)
     except Exception:
         pass
     return page
+
+
+def drop_private(items: Iterable[dict[str, Any]]) -> None:
+    """Remove the fork's private item fields (`_forkRow`) before items leave in a response. Called by
+    `finish_page` and at the start of `routers.chat._postprocess_full_messages`, the last step of every
+    route that builds items from rows (/around in both modes, favorites' `originalMessage`)."""
+
+    for item in items:
+        item.pop("_forkRow", None)
 
 
 def is_hidden(account_dir: Path, db_path: Path, table: str, row: Any) -> bool:

@@ -21,6 +21,10 @@ from typing import Any, Iterator, Optional
 from fastapi import HTTPException
 
 FILE_NAME = "local_edits.db"
+# Seconds a reader waits on a lock (SQLite busy timeout) before the store counts as unreadable: a local edit
+# being saved holds its write lock for milliseconds, so readers wait it out; only a lock held longer than
+# this (or a damaged file) makes reads fail, and then nothing is released (StoreUnreadable).
+READ_BUSY_TIMEOUT = 10.0
 LOCAL_STEM = "local"  # db_stem of locally added messages (ids are `local:<op id>`)
 KINDS = ("edit", "hide", "note", "add")
 UNDO_REASONS = ("undo", "restore", "reset_message", "reset_chat")
@@ -68,7 +72,7 @@ def _connect(account_dir: Path, *, write: bool) -> Iterator[Optional[sqlite3.Con
     if write:
         conn = sqlite3.connect(str(path), timeout=10.0, isolation_level=None)
     else:
-        conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=10.0)
+        conn = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=READ_BUSY_TIMEOUT)
     conn.row_factory = sqlite3.Row
     try:
         if write:
