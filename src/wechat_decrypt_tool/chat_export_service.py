@@ -75,6 +75,7 @@ from .chat_incremental_export import (
 )
 from .logging_config import get_logger
 from . import local_edits as fork_local_edits  # fork: local-edit overlay in exports
+from .agent_api import stored_record as fork_stored_record  # fork: forwarded histories as the chat window reads them
 from .media_helpers import (
     MediaPathIndex,
     _convert_silk_to_browser_audio,
@@ -4330,6 +4331,8 @@ def _normalize_realtime_message_item_for_export(
         is_sent=bool(is_sent),
         packed_info_data=_pick_case_insensitive_value(item, "packed_info_data", "packedInfoData", "PackedInfoData"),
         msg_source=_pick_case_insensitive_value(item, "msg_source", "source", "msgSource"),
+        compress_content=compress_content,  # fork
+        message_content=message_content,
     )
 
 
@@ -4480,6 +4483,8 @@ class _Row:
     is_sent: bool
     packed_info_data: Any = None
     msg_source: Any = None
+    compress_content: Any = None  # fork: the stored columns, for fork_stored_record
+    message_content: Any = None
 
 
 def _iter_rows_for_conversation(
@@ -4643,6 +4648,8 @@ def _iter_rows_for_conversation(
                         is_sent=bool(is_sent),
                         packed_info_data=r["packed_info_data"],
                         msg_source=r["msg_source"],
+                        compress_content=r["compress_content"],  # fork
+                        message_content=r["message_content"],
                     )
         finally:
             try:
@@ -5288,7 +5295,8 @@ def _parse_message_for_export(
         "linkStyle": link_style,
         "objectId": object_id,
         "objectNonceId": object_nonce_id,
-        "recordItem": record_item,
+        "recordItem": fork_stored_record.record_item_for_window(  # fork: the stored record document, as the chat page
+            {"compress_content": row.compress_content, "message_content": row.message_content}, render_type, record_item),
         "thumbUrl": thumb_url,
         "imageMd5": image_md5,
         "imageFileId": image_file_id,
@@ -6436,6 +6444,7 @@ def _write_conversation_html(
         "remote": {},
     }
     chat_history_md5_done: set[tuple[str, str]] = set()
+    fork_hidden_server_ids = fork_local_edits.HiddenServerIds(account_dir)  # fork: hidden messages lend no media
 
     def _remember_offline_media(message: dict[str, Any]) -> None:
         media = message.get("offlineMedia") or []
@@ -7578,6 +7587,8 @@ def _write_conversation_html(
                                         continue
                                     sid = int(sid_text)
                                     if sid <= 0:
+                                        continue
+                                    if sid in fork_hidden_server_ids:  # fork: its source message is hidden in this app
                                         continue
 
                                     md5_hit = ""

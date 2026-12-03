@@ -39,6 +39,36 @@
 - **朋友圈**：同样用界面样式加 fork 补充样式，写成 `assets/sns.css`，页面不带脚本。
 - **联系人、各类记录**：单个 HTML 文件，样式内嵌。联系人的样式来自上游早先开源的版本，记录页的样式是 fork 写的。
 
+### 合并转发（聊天记录）
+
+导出里的合并转发和聊天窗口里的一致（2026-12-03 起）：
+
+- 记录原文和聊天页拿到的是同一份：`_parse_message_for_export` 用聊天页同一个函数（`agent_api/stored_record.record_item_for_window`）从存储行读出 `recordItem`，存储行读不出（超过 1 MiB、不是格式良好的合并转发消息）时保留上游的文本，和窗口一样。上游的取法（整条压缩消息反转义、删掉 CDATA 标记、取到第一个 `</recorditem>`）遇到被引用消息自带的 XML 声明、引用的另一段合并转发时，整条记录列不出来。JSON 的 `recordItem`、HTML 卡片的 `data-record-item-b64` 都是这一份。
+- HTML 查看器读记录的方法移植自聊天窗口的 `parseChatHistoryRecord`（`standalone_export/chat_runtime.py`）：同样的规范化（XML 不允许的字符的字符引用显示成「�」）、同样取哪个列表、哪些字段和类型；文件显示成文件卡片（名字、窗口打印的大小），每行都有发送者，嵌套的聊天记录用它自己携带的记录打开。`frontend/tests/export-viewer-record.test.js` 在窗口的共享夹具（`tests/fixtures/chat_history_projection.json`）上逐行对比查看器和窗口显示的内容（happy-dom 解析 XML 和 Chromium 不同的 5 个用例跳过，和窗口自己的夹具测试一样）。
+- TXT 和 Excel 里合并转发只写卡片上的摘要（消息的 `content`），不列条目，和上游一样，这次没有变化。
+- 媒体按记录里的 md5 收集。条目只带原消息 server id（`fromnewmsgid`）时，导出按它在 `message_resource.db` 里找原消息的图片；原消息在本应用里被隐藏时不找（`local_edits.HiddenServerIds`，修改库读不出时一律不找），隐藏的消息不会借合并转发把图片带进导出。
+- 给 agent 的导出工具（`wechat_start_export`）经聊天接口取消息，拿到的本来就是窗口那份记录；TXT 里列出条目数和前 4 条，JSONL 不带记录原文和内部字段。
+- 已有的增量目录：会话里有合并转发的记录原文因此变了，下次更新时这个会话会标为「历史有变化」，按提示修复（重建该会话）后换成完整的记录。这一点没有实测。
+
+实测（2026-12-03，真实数据的副本）：选聊天窗口以前列不出的那类合并转发（最近 400 个会话的 298 条里有 22 条，分布在 13 个会话）所在的 13 个会话，只导出「聊天记录」类型、带媒体，dbacc54 和修复后各导一次 HTML、JSON、TXT：
+
+| | 修复前 | 修复后 |
+|---|---|---|
+| 导出的合并转发 | 290 | 290 |
+| 按窗口的读法能列出（HTML 和 JSON 相同） | 256 | 289 |
+| 列出的条目合计 | 3,198 | 3,915 |
+| 记录原文和聊天页拿到的相同 | 172/290 | 290/290 |
+| 收集到的媒体文件（图片 205、视频封面 29、视频 3、头像 36） | 273 | 273（完全相同的一组） |
+| HTML 导出耗时（后端启动后首次 / 再次） | 72.7 / 56.1 秒 | 87.8 / 56.9 秒 |
+| 其中写会话（首次 / 再次） | 68.7 / 52.0 秒 | 70.5 / 52.6 秒 |
+| JSON / TXT 导出耗时 | 7.7 / 7.5 秒 | 7.5 / 7.6 秒 |
+
+- 剩下 1 条存储的消息本身不是格式良好的 XML，窗口和导出都保留上游的文本，都列不出。
+- 修复前列不出的 33 条在 HTML 查看器（无界面 Chrome，`file://` 打开）里全部显示「没有可显示的内容」；修复后 33 条都有内容，共 717 行，每条的行数和窗口读法列出的相同，每行有发送者，113 张图片都能解码，32 个是「未导出」占位（本机没有原文件）。全部 289 条能列出的点开：3,915 行，行数都和窗口读法相同，24 个文件卡片，315 张图片都能解码，270 个占位。
+- 媒体没有变化：上游按正则在记录文本里找 md5 和 server id，记录读不出时这些标签仍在文本里。这个账号没有隐藏的消息，隐藏的规则只在合成数据的测试里验证（`tests/test_fork_export_records.py`）。
+- TXT 两次导出除了「导出时间」那一行逐字相同。
+- 耗时：修复后首次 HTML 多出的时间在建媒体索引（扫描本机文件，16.0 秒，其余各次 3.4–3.6 秒），写会话的阶段前后相差 1–2 秒。
+
 增量目录在 HTML 格式下的配置里多了一项 `htmlRuntime: fork-standalone-1`。用上游应用建的 HTML 增量目录，查看器和分页文件格式都不同，fork 继续往里追加会报「导出格式或筛选配置与该增量目录不一致」，选新目录或重置基线后完整重建即可。
 
 ## 媒体
@@ -215,6 +245,7 @@
 
 - `src/wechat_decrypt_tool/standalone_export/`：`sealing_enabled()` 开关、加密拒绝、未封签的返回字段，fork 的样式（`styles.py`）和聊天查看器脚本（`chat_runtime.py`）。
 - 跳过封签的地方都是一行判断调用上面的开关：`export_integrity.py`、`native_core_export.py`、`chat_export_service.py`、`sns_export_service.py`、`chat_incremental_export.py`、`routers/record_export.py`、`routers/chat_contacts.py`（导出相关函数）、`routers/account_archive_export.py`，以及 `frontend/pages/contacts.vue` 的浏览器写文件函数。
+- 合并转发：`chat_export_service._parse_message_for_export` 里 `recordItem` 的一行调用（`_Row` 带上存储的两列），HTML 写出时按 server id 找图片前的一行隐藏判断；查看器的读法在 `standalone_export/chat_runtime.py`。测试 `tests/test_fork_export_records.py`（压缩存储的合成记录，HTML/JSON/TXT、隐藏的消息、agent 导出工具）和 `frontend/tests/export-viewer-record.test.js`。
 - 在独立模式下误调闭源组件会直接报错（`load_wce_integrity_native`、`seal_export_manifest` 在独立模式下拒绝执行）。
 - 账号归档的微信媒体：`standalone_export/archive_media.py`（扫描、分类、解密、写入、导入后的目录 `imported_media_dir()`）；`routers/account_archive_export.py` 里的请求字段、`_write_media_items()` 和估算接口；导入端是 `media_helpers._resolve_account_wxid_dir()` 的一行调用和 `routers/import_decrypted.py` 解压时恢复修改时间、把解压出的文件移动（`_move_extracted_entry()`）而不是复制（测试 `tests/test_fork_archive_import_move.py`：移动后 inode 不变、跨文件系统退回复制、移动后取消或失败时已有账号不变、目录导入不动源文件）；界面是 `frontend/components/GlobalExportDialog.vue` 和 `frontend/lib/archive-media.js`。测试在 `tests/test_fork_archive_media.py`（合成的微信目录和 V2 加密 `.dat`，含导出、取消、读失败回滚、导入后经原接口取图片/视频/封面/文件/朋友圈）和 `frontend/tests/archive-media.test.js`。
 - 测试：`tests/test_fork_exports.py`。每个用例都让 `wce_integrity` 无法导入、把闭源组件和原生核心的入口换成「一调用就失败」，并拦截外连。设 `WECHAT_TOOL_STANDALONE=0` 时恢复上游的封签行为，上游原有的封签测试就在这个模式下跑；它们要用上游只有 Windows 版的 `wce_integrity`，在 macOS 上按 `tests/fork_test_policy.py` 跳过。

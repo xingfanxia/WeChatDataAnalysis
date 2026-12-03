@@ -326,55 +326,168 @@ CHAT_RUNTIME_JS = r"""/* WeChatDataAnalysis fork: offline chat export viewer (st
     } catch (e) { return '' }
   }
 
-  function childText(node, tag) {
-    if (!node) return ''
-    var els = node.getElementsByTagName(tag)
-    for (var i = 0; i < els.length; i++) if (els[i].parentNode === node) return String(els[i].textContent || '').trim()
-    return els.length ? String(els[0].textContent || '').trim() : ''
+  // A port of the chat window's parseChatHistoryRecord (frontend/lib/chat/chat-history.js): the same
+  // normalisation, item list, fields, renderType, title and content, so an export lists what the window lists
+  // (checked against the window's shared fixture by frontend/tests/export-viewer-record.test.js).
+  function replaceInvalidCharRef(match, hex, dec) {
+    var digits = String(hex !== undefined ? hex : dec).replace(/^0+/, '') || '0'
+    if (digits.length > 8) return '�'
+    var code = parseInt(digits, hex !== undefined ? 16 : 10)
+    var allowed = code === 0x9 || code === 0xA || code === 0xD || (code >= 0x20 && code <= 0xD7FF)
+      || (code >= 0xE000 && code <= 0xFFFD) || (code >= 0x10000 && code <= 0x10FFFF)
+    return allowed ? match : '�'
   }
 
-  function nestedXml(node) {
-    var tags = ['recordxml', 'recorditem']
-    for (var t = 0; t < tags.length; t++) {
-      var els = node.getElementsByTagName(tags[t])
-      if (!els.length) continue
-      var raw = String(els[0].textContent || '').trim()
-      if (raw.charAt(0) === '<') return raw
-      try { return new XMLSerializer().serializeToString(els[0]) } catch (e) {}
-    }
+  function toArray(list) { return Array.prototype.slice.call(list || []) }
+  function sameTag(node, tag) { return String((node && node.tagName) || '').toLowerCase() === String(tag || '').toLowerCase() }
+  function oneLineUrl(value) { return String(value || '').trim().replace(/\s+/g, '') }
+  function isMd5(value) { return /^[0-9a-f]{32}$/i.test(String(value || '').trim()) }
+  function stripInvisible(value) { return String(value || '').replace(/[ㅤ⠀]/g, '').trim() }
+
+  function firstByTag(node, tag) {
+    var els = toArray(node.getElementsByTagName(tag))
+    for (var i = 0; i < els.length; i++) if (els[i] && els[i].parentNode === node) return els[i]
+    return els[0] || null
+  }
+
+  function getText(node, tag) {
+    try { var target = node ? firstByTag(node, tag) : null; return String((target && target.textContent) || '').trim() } catch (e) { return '' }
+  }
+
+  function xmlOf(target) {
+    var raw = String(target.textContent || '').trim()
+    if (raw && raw.charAt(0) === '<' && raw.charAt(raw.length - 1) === '>') return raw
+    if (typeof XMLSerializer !== 'undefined') return new XMLSerializer().serializeToString(target)
     return ''
+  }
+
+  function getAnyXml(node, tag) {
+    try { var target = node ? firstByTag(node, tag) : null; return target ? xmlOf(target) : '' } catch (e) { return '' }
+  }
+
+  function getDirectChildXml(node, tag) {
+    try {
+      var children = toArray(node && node.children)
+      for (var i = 0; i < children.length; i++) if (sameTag(children[i], tag)) return xmlOf(children[i])
+    } catch (e) {}
+    return ''
+  }
+
+  function closestByTag(node, tag) {
+    var lower = String(tag || '').toLowerCase()
+    for (var cur = node; cur; cur = cur.parentNode) {
+      if (cur.nodeType === 1 && String(cur.tagName || '').toLowerCase() === lower) return cur
+    }
+    return null
+  }
+
+  var IMAGE_FMTS = ['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'heic', 'heif']
+  var AUDIO_FMTS = ['silk', 'amr', 'aud', 'mp3', 'wav', 'm4a', 'aac', 'ogg', 'opus']
+  var VIDEO_FMTS = ['mp4', 'mov', 'm4v', 'avi', 'mkv', 'webm']
+
+  function recordItem(node, idx) {
+    var datatype = String(node.getAttribute('datatype') || getText(node, 'datatype') || '').trim()
+    var datatitle = getText(node, 'datatitle')
+    var datadesc = getText(node, 'datadesc')
+    var link = oneLineUrl(getText(node, 'link') || getText(node, 'dataurl') || getText(node, 'url'))
+    var fullmd5 = getText(node, 'fullmd5')
+    var md5 = getText(node, 'md5') || getText(node, 'emoticonmd5') || getText(node, 'emojiMd5')
+    var nested = getAnyXml(node, 'recordxml') || getDirectChildXml(node, 'recordxml')
+      || getAnyXml(node, 'recorditem') || getDirectChildXml(node, 'recorditem')
+      || getText(node, 'recordxml') || getText(node, 'recorditem')
+    var content = datatitle || datadesc
+    if (!content) {
+      if (datatype === '4') content = '[视频]'
+      else if (datatype === '2' || datatype === '3') content = '[图片]'
+      else if (datatype === '47' || datatype === '37') content = '[表情]'
+      else if (datatype) content = '[消息 ' + datatype + ']'
+      else content = '[消息]'
+    }
+    var fmt = getText(node, 'datafmt').trim().toLowerCase().replace(/^\./, '')
+    var renderType = 'text'
+    if (datatype === '17') renderType = 'chatHistory'
+    else if (datatype === '8') renderType = 'file'  // a file is a file card, whatever its format, checksum or URL says
+    else if (datatype === '5' || link) renderType = 'link'
+    else if (datatype === '4' || VIDEO_FMTS.indexOf(fmt) >= 0) renderType = 'video'
+    else if (datatype === '3' || AUDIO_FMTS.indexOf(fmt) >= 0) renderType = 'voice'
+    else if (datatype === '47' || datatype === '37') renderType = 'emoji'
+    else if (datatype === '2' || datatype === '3' || IMAGE_FMTS.indexOf(fmt) >= 0 || (datatype !== '1' && isMd5(fullmd5))) renderType = 'image'
+    else if (isMd5(md5) && /表情/.test(String(content || ''))) renderType = 'emoji'
+    var title = ''
+    var url = ''
+    var record = ''
+    if (renderType === 'chatHistory') {
+      title = datatitle || content || '聊天记录'
+      content = datadesc || ''
+      record = nested
+    } else if (renderType === 'link') {
+      title = datatitle || content || ''
+      url = link || oneLineUrl(getText(node, 'externurl'))
+      var cleanDesc = stripInvisible(datadesc)
+      var cleanTitle = stripInvisible(title)
+      content = (!cleanDesc || (cleanTitle && cleanDesc === cleanTitle)) ? '' : String(datadesc || '').trim()
+    } else if (renderType === 'file') {
+      title = datatitle
+    }
+    return {
+      index: idx, datatype: datatype, renderType: renderType, name: getText(node, 'sourcename'),
+      time: getText(node, 'sourcetime'), title: title, content: content, url: url, record: record,
+      duration: getText(node, 'duration'), datasize: getText(node, 'datasize'), fullmd5: fullmd5,
+      thumbmd5: getText(node, 'thumbfullmd5'), md5: md5, serverId: getText(node, 'fromnewmsgid'),
+    }
   }
 
   function parseRecord(xml) {
     var text = String(xml || '').trim()
-      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
-      .replace(/&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[\da-fA-F]+;)/g, '&amp;')
     if (!text) return []
+    text = text
+      .replace(/&#x20;/g, ' ')
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
+      .replace(/&#(?:x([0-9a-fA-F]+)|([0-9]+));/g, replaceInvalidCharRef)
+      .replace(/&(?!amp;|lt;|gt;|quot;|apos;|#\d+;|#x[\da-fA-F]+;)/g, '&amp;')
     var parsed
     try { parsed = new DOMParser().parseFromString(text, 'text/xml') } catch (e) { return [] }
     if (!parsed || parsed.getElementsByTagName('parsererror').length) return []
     var root = parsed.documentElement
-    var list = parsed.getElementsByTagName('datalist')[0] || root
-    var items = []
-    for (var i = 0; i < list.children.length; i++) {
-      var node = list.children[i]
-      if (String(node.tagName || '').toLowerCase() !== 'dataitem') continue
-      items.push({
-        datatype: String(node.getAttribute('datatype') || childText(node, 'datatype') || ''),
-        name: childText(node, 'sourcename'),
-        time: childText(node, 'sourcetime'),
-        title: childText(node, 'datatitle'),
-        desc: childText(node, 'datadesc'),
-        link: (childText(node, 'link') || childText(node, 'dataurl') || childText(node, 'url')).replace(/\s+/g, ''),
-        fmt: childText(node, 'datafmt').toLowerCase().replace(/^\./, ''),
-        fullmd5: childText(node, 'fullmd5'),
-        thumbmd5: childText(node, 'thumbfullmd5'),
-        md5: childText(node, 'md5') || childText(node, 'emoticonmd5'),
-        serverId: childText(node, 'fromnewmsgid'),
-        nested: nestedXml(node),
-      })
-    }
-    return items
+    var lists = toArray(parsed.getElementsByTagName('datalist'))
+    var list = null
+    for (var i = 0; i < lists.length && root; i++) if (closestByTag(lists[i], 'recorditem') === root) { list = lists[i]; break }
+    list = list || lists[0] || null
+    var holder = list || root
+    var nodes = toArray(holder && holder.children).filter(function (n) { return sameTag(n, 'dataitem') })
+    return nodes.map(recordItem)
+  }
+
+  // The window's formatters (frontend/lib/chat/formatters.js, chat-history.js).
+  function fileSizeText(datasize) {
+    var text = String(datasize || '').trim()
+    if (!/^[0-9]{1,15}$/.test(text) || Number(text) <= 0) return ''
+    var value = parseFloat(text)
+    if (value < 1024) return value + ' B'
+    if (value < 1024 * 1024) return (value / 1024).toFixed(2) + ' KB'
+    return (value / 1024 / 1024).toFixed(2) + ' MB'
+  }
+
+  function voiceSeconds(duration) {
+    var value = Number(duration || 0)
+    if (!isFinite(value) || value <= 0) return 0
+    return Math.max(1, Math.round(value / 1000))
+  }
+
+  function videoLength(duration) {
+    var text = String(duration || '').trim()
+    if (!text) return ''
+    var total = Math.max(0, parseInt(text, 10) || 0)
+    if (!total) return ''  // 0:00 says nothing
+    var minutes = Math.floor(total / 60)
+    var seconds = total % 60
+    return minutes <= 0 ? ('0:' + (seconds < 10 ? '0' : '') + seconds) : (minutes + ':' + (seconds < 10 ? '0' : '') + seconds)
+  }
+
+  function previewLines(text) {
+    var raw = String(text || '').trim()
+    if (!raw) return []
+    return raw.split(/\r?\n/).map(function (s) { return s.trim() }).filter(Boolean).slice(0, 4)
   }
 
   function el(tag, cls, text) {
@@ -386,25 +499,37 @@ CHAT_RUNTIME_JS = r"""/* WeChatDataAnalysis fork: offline chat export viewer (st
 
   function renderRecordBody(item, openNested) {
     var body = el('div', 'wcef-rec-body')
-    var t = item.datatype
+    var t = item.renderType
     var serverMd5 = ((mediaIndex.serverMd5 || {})[item.serverId] || '')
     var keys = [item.fullmd5, item.thumbmd5, item.md5, serverMd5]
-    if (t === '17') {
-      var b = el('button', 'wcef-rec-nested', item.title || '聊天记录')
+    if (t === 'chatHistory') {
+      var title = item.title || '聊天记录'
+      var b = el('button', 'wcef-rec-nested', null)
       b.type = 'button'
-      if (item.desc) b.appendChild(el('small', '', item.desc))
-      b.addEventListener('click', function () { openNested(item.title || '聊天记录', item.nested) })
+      b.appendChild(el('span', 'wcef-rec-title', title))
+      var lines = previewLines(item.content)
+      if (lines.length) b.appendChild(el('small', 'wcef-rec-text', lines.join('\n')))
+      b.addEventListener('click', function () { openNested(title, item.record) })
       body.appendChild(b)
       return body
     }
-    if (t === '5' || (item.link && /^https?:\/\//i.test(item.link))) {
-      var a = el('a', 'wcef-rec-link', item.title || item.link || '链接')
-      if (/^https?:\/\//i.test(item.link)) { a.href = item.link; a.target = '_blank'; a.rel = 'noreferrer noopener' }
-      if (item.desc && item.desc !== item.title) a.appendChild(el('small', '', item.desc))
+    if (t === 'file') {
+      var card = el('div', 'wcef-rec-file', null)
+      card.appendChild(el('span', 'wcef-rec-title', item.title || item.content || '文件'))
+      var size = fileSizeText(item.datasize)
+      if (size) card.appendChild(el('small', 'wcef-rec-size', size))
+      body.appendChild(card)
+      return body
+    }
+    if (t === 'link') {
+      var a = el('a', 'wcef-rec-link', null)
+      a.appendChild(el('span', 'wcef-rec-title', item.title || item.content || item.url || '链接'))
+      if (/^https?:\/\//i.test(item.url)) { a.href = item.url; a.target = '_blank'; a.rel = 'noreferrer noopener' }
+      if (item.content) a.appendChild(el('small', 'wcef-rec-text', item.content))
       body.appendChild(a)
       return body
     }
-    if (t === '4') {
+    if (t === 'video') {
       var video = mediaLookup(['videos'], keys)
       var poster = mediaLookup(['videoThumbs', 'images'], keys)
       if (video) {
@@ -416,15 +541,17 @@ CHAT_RUNTIME_JS = r"""/* WeChatDataAnalysis fork: offline chat export viewer (st
         var vi = doc.createElement('img'); vi.src = poster; vi.alt = '视频'; body.appendChild(vi)
         body.appendChild(el('small', '', '视频文件未导出'))
       } else body.appendChild(el('span', 'wcef-media-missing', '[视频] 未导出'))
+      var length = videoLength(item.duration)
+      if (length) body.appendChild(el('span', 'wcef-rec-length', length))
       return body
     }
-    if (t === '47' || t === '37') {
+    if (t === 'emoji') {
       var emoji = mediaLookup(['emojis', 'images'], keys)
       if (emoji) { var ei = doc.createElement('img'); ei.src = emoji; ei.alt = '表情'; body.appendChild(ei) }
       else body.appendChild(el('span', 'wcef-media-missing', '[表情] 未导出'))
       return body
     }
-    if (t === '2' || /^(jpg|jpeg|png|gif|webp|bmp|heic)$/.test(item.fmt) || (t !== '1' && /^[0-9a-f]{32}$/i.test(item.fullmd5))) {
+    if (t === 'image') {
       var image = mediaLookup(['images', 'videoThumbs', 'emojis'], keys)
       if (image) {
         var ia = doc.createElement('a'); ia.href = image; ia.target = '_blank'; ia.rel = 'noreferrer noopener'
@@ -432,9 +559,12 @@ CHAT_RUNTIME_JS = r"""/* WeChatDataAnalysis fork: offline chat export viewer (st
       } else body.appendChild(el('span', 'wcef-media-missing', '[图片] 未导出'))
       return body
     }
-    if (t === '3') { body.textContent = item.desc || '[语音]'; return body }
-    if (t === '8') { body.textContent = '[文件] ' + (item.title || item.desc || ''); return body }
-    body.textContent = item.desc || item.title || (t ? '[消息 ' + t + ']' : '[消息]')
+    if (t === 'voice') {
+      var secs = voiceSeconds(item.duration)
+      body.textContent = '[语音]' + (secs ? ' ' + secs + '"' : '')
+      return body
+    }
+    body.textContent = item.content
     return body
   }
 
@@ -478,6 +608,7 @@ CHAT_RUNTIME_JS = r"""/* WeChatDataAnalysis fork: offline chat export viewer (st
     if (!top.items.length) body.appendChild(el('div', 'wcef-empty', '没有可显示的内容'))
     top.items.forEach(function (item) {
       var row = el('div', 'wcef-rec')
+      row.setAttribute('data-wcef-render-type', item.renderType)
       row.appendChild(el('div', 'wcef-rec-avatar', (item.name || '?').slice(0, 1)))
       var main = el('div', 'wcef-rec-main')
       var meta = el('div', 'wcef-rec-meta')

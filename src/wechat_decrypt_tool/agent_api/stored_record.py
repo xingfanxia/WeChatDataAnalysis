@@ -5,6 +5,8 @@ One bounded way to get from a stored column to the record document, shared by:
   routers/chat.py) the record document exactly as stored, instead of upstream's text extraction (which
   unescapes the whole message, removes every CDATA marker and stops at the first `</recorditem>`, so text
   could turn into markup and nested records cut the record short);
+- chat exports: `chat_export_service._parse_message_for_export` gives each exported chat history the same
+  `recordItem` (JSON `recordItem`, the HTML card's record), so an export lists what the window lists;
 - the agent tools' binding path (`tools/messages._column_state`), which parses the same document strictly.
 
 The document is the text of the message's single `msg/appmsg/recorditem` element, decoded once by the XML
