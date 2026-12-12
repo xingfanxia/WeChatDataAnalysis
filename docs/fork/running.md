@@ -124,6 +124,26 @@ WECHAT_TOOL_PORT=10496 WDA_FORK_DATA_DIR=../scratch/data/desktop-dev npm run dev
 
 开发模式的界面来自 Nuxt 开发服务器（另一个端口），对后端来说是跨源请求。后端的访问控制只认自己的源和环境变量 `WECHAT_TOOL_UI_ORIGINS` 里列出的源（见 [agent-access.md](agent-access.md)），所以 `dev.cjs` 会把 `http://127.0.0.1:<前端端口>` 和 `http://localhost:<前端端口>` 加进这个变量再传给后端；不加的话，带 `Origin` 的接口请求一律 403。不用 `dev.cjs`、自己分开起前端和后端时，要手动设这个变量（见 `AGENTS.md` 的 Working here）。后台服务和打包应用的界面由后端自己提供（打包应用的窗口加载 `http://127.0.0.1:10400/`，不是 `file://` 或 `app://`），同源，不需要设置。
 
+## 发布
+
+源码推两个远端，安装包只传私有仓库：
+
+```bash
+git push origin fork/standalone-mcp-ai    # 私有仓库 xingfanxia/WeChatDataAnalysis-private
+git push public fork/standalone-mcp-ai    # 公开 fork xingfanxia/WeChatDataAnalysis，只推这个分支，不推 tag
+
+tools/fork/build-desktop.sh
+ditto -c -k --sequesterRsrc --keepParent "desktop/dist/fork/mac-arm64/WeChatDataAnalysis Fork.app" \
+  desktop/dist/fork/WeChatDataAnalysis-Fork-<版本>-mac-arm64.zip
+gh release create fork-v<版本>-<日期> --repo xingfanxia/WeChatDataAnalysis-private \
+  --target "$(git rev-parse HEAD)" desktop/dist/fork/WeChatDataAnalysis-Fork-<版本>-mac-arm64.zip
+```
+
+- 上游没有许可证：在 GitHub 上 fork 公开仓库是 GitHub 条款允许的，分发它的构建不在其中，而且包里带着上游仓库里的第三方 Windows DLL。所以公开 fork 上不建 release、不传安装包。
+- `--target` 要用完整的提交哈希，缩写会被 GitHub 拒绝（`target_commitish is invalid`）。
+- 公开 fork 的 Actions 是开着的，仓库里的工作流只在推 `main` 或手动触发时运行；fork 分支不要改名成 `main`。
+- 浏览器下载的包带隔离属性，ad-hoc 签名会被 Gatekeeper 拦：`xattr -dr com.apple.quarantine "/Applications/WeChatDataAnalysis Fork.app"`。用 `gh release download` 下载的不带。
+
 ## 从已安装的上游应用搬数据
 
 上游应用的数据在 `~/Library/Application Support/wechat-data-analysis-desktop/output/`（如果在它的设置里改过 output 目录，就以那里为准）。用 `cp -c` 走 APFS clone，十几 GB 也是瞬间完成、不额外占空间。上游目录只读，不要在里面改东西。

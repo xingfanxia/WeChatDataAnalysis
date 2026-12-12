@@ -1,6 +1,6 @@
-# WeChatDataAnalysis — AX's private fork
+# WeChatDataAnalysis — AX's fork
 
-Self-use tool. A private fork of `LifeArchiveProject/WeChatDataAnalysis`
+Self-use tool. A fork of `LifeArchiveProject/WeChatDataAnalysis`
 (remote `upstream`) that runs **without upstream's closed native core** and adds
 an MCP server and a built-in AI assistant over AX's own WeChat data.
 
@@ -19,8 +19,13 @@ Read it before changing fork code.
 - **Read-only towards WeChat.** Never write to WeChat's own files
   (`~/Library/Containers/com.tencent.xinWeChat/...`) or to the installed
   `wuuud.app` data directory. Read them, copy from them, nothing else.
-- **Not for redistribution.** Upstream ships no licence. Keep the repo private;
-  do not publish builds.
+- **Source is public, builds are not.** Upstream ships no licence. The source
+  branch is pushed to the public GitHub fork `xingfanxia/WeChatDataAnalysis`
+  (remote `public`) as well as to the private repo (remote `origin`); forking a
+  public repository on GitHub is covered by GitHub's terms, distributing builds
+  of it is not. Attach builds only to releases of the private repo, never to the
+  public fork (`docs/fork/running.md`, 发布). Every commit is public: the
+  private-data rule above applies to all of them, including commit messages.
 
 ## Layout of fork code
 

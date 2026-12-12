@@ -1,6 +1,6 @@
 # Fork 说明
 
-这是 `LifeArchiveProject/WeChatDataAnalysis` 的私有 fork，自用。和上游的区别：
+这是 `LifeArchiveProject/WeChatDataAnalysis` 的 fork，自用。源码同时推到公开 fork `xingfanxia/WeChatDataAnalysis`，安装包只放在私有仓库的 release（见 [running.md](running.md) 的「发布」）。和上游的区别：
 
 1. **不依赖上游的闭源原生核心**（独立模式，默认开启）。
 2. **MCP 服务**：任何 MCP 客户端（Claude Code、Codex、Cursor 等）可以读聊天记录、朋友圈、收藏等，看聊天和朋友圈里的图片，读聊天里发的文件。
