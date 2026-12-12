@@ -11,7 +11,7 @@
 | 数据目录 | `~/Library/Application Support/wechat-data-analysis-fork` | 同左（也是 Electron 的 userData） |
 | 应用标识 | LaunchAgent `ai.ax.wechatdataanalysis.fork` | bundle id `ai.ax.wechatdataanalysis.fork` |
 
-已安装的上游应用（wuuud.app）用 10392 端口和 `~/Library/Application Support/wechat-data-analysis-desktop`，和 fork 互不相干，可以同时开着。
+已安装的上游应用（wuuud.app）用 10392 端口和 `~/Library/Application Support/wechat-data-analysis-desktop`，和 fork 互不相干，可以同时开着。fork 桌面应用的 bundle id、签名标识、辅助进程标识、数据目录和单实例锁都是自己的（`ai.ax.wechatdataanalysis.fork`，上游是 `com.lifearchive.wechatdataanalysis`）。2026-12-13 实测：wuuud 开着时在后台启动打包版（临时数据目录、端口 10461），wuuud（10392）、fork 应用（10461）和 fork 后台服务（10400）三个后端同时正常，退出 fork 应用后 wuuud 不受影响。
 
 数据目录里的结构：`output/`（解密库、密钥、日志、AI 助手和访问令牌等，后端写）、`logs/service.log`（后台服务的标准输出）、`desktop-main.log` / `backend-stdio.log`（桌面应用日志）和 Electron 自己的缓存文件。
 
@@ -141,7 +141,8 @@ gh release create fork-v<版本>-<日期> --repo xingfanxia/WeChatDataAnalysis-p
 
 - 上游没有许可证：在 GitHub 上 fork 公开仓库是 GitHub 条款允许的，分发它的构建不在其中，而且包里带着上游仓库里的第三方 Windows DLL。所以公开 fork 上不建 release、不传安装包。
 - `--target` 要用完整的提交哈希，缩写会被 GitHub 拒绝（`target_commitish is invalid`）。
-- 公开 fork 的 Actions 是开着的，仓库里的工作流只在推 `main` 或手动触发时运行；fork 分支不要改名成 `main`。
+- 公开 fork 的默认分支是 `fork/standalone-mcp-ai`（2026-12-13 起）；它原来的 `main` 是 2026-10-26 的上游快照，留着没动。
+- 公开 fork 的 Actions 是开着的。推这个分支不触发工作流（push 触发的只认 `main`，所以 fork 分支不要改名成 `main`），但 `pages.yml` 的定时任务每天在默认分支上跑一次；公开 fork 没开 Pages，它在旧 `main` 上一直是失败的。不想要这个失败记录：`gh workflow disable pages.yml --repo xingfanxia/WeChatDataAnalysis`。
 - 浏览器下载的包带隔离属性，ad-hoc 签名会被 Gatekeeper 拦：`xattr -dr com.apple.quarantine "/Applications/WeChatDataAnalysis Fork.app"`。用 `gh release download` 下载的不带。
 
 ## 从已安装的上游应用搬数据
