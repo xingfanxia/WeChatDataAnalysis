@@ -15,6 +15,7 @@ const {
 const desktopRoot = path.resolve(__dirname, "..");
 const mainSource = fs.readFileSync(path.join(desktopRoot, "src", "main.cjs"), "utf8");
 const devSource = fs.readFileSync(path.join(desktopRoot, "scripts", "dev.cjs"), "utf8");
+const devBackendSource = fs.readFileSync(path.join(desktopRoot, "scripts", "dev-backend.cjs"), "utf8");
 const buildBackendSource = fs.readFileSync(path.join(desktopRoot, "scripts", "build-backend.cjs"), "utf8");
 
 test("standalone is the default and only WECHAT_TOOL_STANDALONE=0 turns it off", () => {
@@ -78,6 +79,8 @@ test("main process gates native core, private PKI, updater and port switching", 
 
 test("dev launcher and backend build skip upstream's closed components", () => {
   assert.match(devSource, /FORK_STANDALONE\s*\?\s*\{ nativeDir: null, reason: "fork-standalone" \}\s*:\s*ensureSourceNativeCore/);
+  assert.match(devBackendSource, /FORK_STANDALONE\s*\?\s*\{ nativeDir: null, reason: "fork-standalone" \}\s*:\s*ensureSourceNativeCore/);
+  assert.match(devBackendSource, /FORK_STANDALONE\s*\?\s*\{ \.\.\.process\.env \}\s*:\s*applySourceRuntimeEnvironment/);
   assert.match(buildBackendSource, /if \(forkStandalone\) \{[\s\S]*?\} else \{\s*stageNativeCoreArtifacts\(\);\s*stageMacosXkeyArtifacts/);
   assert.match(buildBackendSource, /forkStandalone \? null : buildIntegrityNativeBinary\(\)/);
 });

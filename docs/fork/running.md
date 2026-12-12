@@ -157,7 +157,7 @@ fork 改过的上游文件，合并时最容易冲突（都是小范围的闸门
 | 文件 | fork 改了什么 |
 |---|---|
 | `desktop/src/main.cjs` | 应用身份、端口、原生核心、私有 PKI、自动更新、开发模式 `uv run --no-sync` |
-| `desktop/scripts/build-backend.cjs`、`desktop/scripts/dev.cjs` | 跳过原生核心、Xkey、wce_integrity 和源码运行时下载；开发模式的 `WECHAT_TOOL_UI_ORIGINS` |
+| `desktop/scripts/build-backend.cjs`、`desktop/scripts/dev.cjs`、`desktop/scripts/dev-backend.cjs` | 跳过原生核心、Xkey、wce_integrity 和源码运行时下载（`npm run dev:backend` 在独立模式下只起 `uv run --no-sync main.py`）；开发模式的 `WECHAT_TOOL_UI_ORIGINS` |
 | `src/wechat_decrypt_tool/api.py`、`main.py`、`backend_entry.py` | 独立模式启动、fork 路由 |
 | `native_core_telemetry.py`、`native_core_lease.py` | 遥测、许可证闸门 |
 | `key_service.py`、`cdn_image_service.py`、`routers/chat_media.py` | 远程图片密钥、WxCDN 闸门 |
