@@ -142,7 +142,7 @@ gh release create fork-v<版本>-<日期> --repo xingfanxia/WeChatDataAnalysis-p
 - 上游没有许可证：在 GitHub 上 fork 公开仓库是 GitHub 条款允许的，分发它的构建不在其中，而且包里带着上游仓库里的第三方 Windows DLL。所以公开 fork 上不建 release、不传安装包。
 - `--target` 要用完整的提交哈希，缩写会被 GitHub 拒绝（`target_commitish is invalid`）。
 - 公开 fork 的默认分支是 `fork/standalone-mcp-ai`（2026-12-13 起）；它原来的 `main` 是 2026-10-26 的上游快照，留着没动。
-- 公开 fork 的 Actions 是开着的。推这个分支不触发工作流（push 触发的只认 `main`，所以 fork 分支不要改名成 `main`），但 `pages.yml` 的定时任务每天在默认分支上跑一次；公开 fork 没开 Pages，它在旧 `main` 上一直是失败的。不想要这个失败记录：`gh workflow disable pages.yml --repo xingfanxia/WeChatDataAnalysis`。
+- 公开 fork 的 Actions 是开着的。推这个分支不触发工作流（push 触发的只认 `main`，所以 fork 分支不要改名成 `main`），但 `pages.yml` 的定时任务每天在默认分支上跑一次；公开 fork 没开 Pages，fork 也删掉了它要读的 `frontend/lib/pro-demos/catalog.js`，所以它每天失败一次并发一封邮件。2026-12-20 已在公开 fork 上停用（`gh workflow disable pages.yml --repo xingfanxia/WeChatDataAnalysis`）；这个开关存在 GitHub 上，重建 fork 后要再执行一次。
 - 浏览器下载的包带隔离属性，ad-hoc 签名会被 Gatekeeper 拦：`xattr -dr com.apple.quarantine "/Applications/WeChatDataAnalysis Fork.app"`。用 `gh release download` 下载的不带。
 
 ## 从已安装的上游应用搬数据
